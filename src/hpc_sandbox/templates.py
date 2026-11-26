@@ -5,8 +5,8 @@ and its fuse-overlay layout and the gVisor provider use one as the read-only low
 sandbox's overlay. Each provider keeps its templates in a directory of its own on the scratch root
 (``templates/`` for Singularity, ``templates-gvisor/`` for gVisor), one per image file, each a
 private directory with the image's root filesystem (``rootfs/``) and a marker that says it is
-complete. A template that a sandbox still uses is never deleted: a fuse-overlayfs process holds its
-directories open, and a gVisor sandbox holds its users lock shared.
+complete. Overlay sandboxes hold their template's users lock shared until they stop using it;
+a fuse-overlayfs process also keeps its lower directories open after an owner's crash.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ log = logging.getLogger(__name__)
 TEMPLATE_DIR = "templates"
 TEMPLATE_MARKER = ".complete"
 # In a template, beside its root filesystem: a lock that the sandboxes using the template as their
-# lower layer for as long as their owner lives (gVisor's) hold shared.
+# lower layer for as long as their owner lives hold shared.
 TEMPLATE_USERS = ".users.lock"
 # An extraction of a template, or a damaged template moved aside, by process PID started at START.
 _EXTRACTION = re.compile(

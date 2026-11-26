@@ -364,21 +364,37 @@ async def test_an_overlay_snapshot_restores_only_over_a_template_of_this_node(
         await provider.delete_snapshot(snapshot)
 
 
-async def test_pod_services_get_the_copy_layout(tmp_path, sif, fake_runtime, fake_fuse):
+@pytest.mark.parametrize("run_as", ["root", "caller"])
+async def test_pod_services_use_the_selected_overlay_layout(
+    tmp_path, sif, fake_runtime, fake_fuse, run_as
+):
     if reason := namespaces_unavailable():
         pytest.skip(reason)
     provider = make_provider(tmp_path, rootfs_layout="fuse-overlay")
     pod = await provider.start_pod(PodSpec())
     try:
-        service = await pod.start_service(ServiceSpec("main", SandboxSpec(image=str(sif))))
+        service = await pod.start_service(
+            ServiceSpec("main", SandboxSpec(image=str(sif)), run_as=run_as)
+        )
         assert (await service.exec("cat /app/hello.txt")).stdout == "hello\n"
         session = service.session_dir
-        assert session is not None and not (session / OVERLAY_RECORD).exists()
-        assert fuse_calls(fake_fuse) == []
-        # Extracted, as the copy layout does unless templates are asked for.
-        assert [call[-2] for call in fake_runtime.calls("build")] == [str(session / "rootfs")]
+        assert session is not None and (session / OVERLAY_RECORD).is_file()
+        (mount,) = [call for call in fuse_calls(fake_fuse) if call[0] == "fuse-overlayfs"]
+        assert mount[-1] == str(session / "rootfs")
+        record = json.loads((session / OVERLAY_RECORD).read_text())
+        assert Path(record["lower"]).parent.parent == provider.scratch_root / TEMPLATE_DIR
+        # Only the cached lower is extracted; no service rootfs is built from the image.
+        assert len(fake_runtime.calls("build")) == 1
+        assert fake_runtime.calls("build")[0][-2] != str(session / "rootfs")
+        launches = [call for call in fake_runtime.calls("exec") if "--containall" in call]
+        assert len(launches) == 1 and str(session / "rootfs") in launches[0]
+        assert ("--userns" in launches[0]) == (run_as == "caller")
     finally:
         await pod.stop()
+    assert [call for call in fuse_calls(fake_fuse) if call[0] == "fusermount3"] == [
+        ["fusermount3", "-u", str(session / "rootfs")]
+    ]
+    assert provider._overlay_templates == {}
 
 
 def test_layouts_are_checked(tmp_path, fake_runtime, monkeypatch):

@@ -418,7 +418,7 @@ class SessionPod:
 
     @property
     def services(self) -> Mapping[str, PodService]:
-        """The services that started, by name (stopped with the pod)."""
+        """Started services, including failed starts whose cleanup needs retry, by name."""
         return dict(self._services)
 
     @property
@@ -453,7 +453,8 @@ class SessionPod:
 
         A service without a healthcheck is healthy once it runs. A service that
         becomes unhealthy or exits first is stopped and raises
-        :class:`SandboxStartError`. Failed and cancelled starts leave nothing.
+        :class:`SandboxStartError`. Failed and cancelled starts are cleaned up; if cleanup
+        fails too, the pod keeps the service and retries it at the next stop.
         """
         self._require_running()
         check_service(spec)
@@ -796,7 +797,14 @@ class SessionPod:
         service = provider.service_type(provider, self, spec)
         await asyncio.to_thread(self._announce, spec.name)
         image = await provider.images.resolve(spec.sandbox.image)
-        await service._boot(lambda session: provider._extract_service(image, session))
+        try:
+            await service._boot(lambda session: provider._extract_service(image, session))
+        except BaseException:
+            if service._session is not None:
+                # Startup's cleanup failed. Keep its lease and retry it during pod.stop();
+                # otherwise the pod could delete a live container or a still-mounted rootfs.
+                self._services[spec.name] = service
+            raise
         health = self._health[spec.name] = _Health()
         self._services[spec.name] = service
         try:
@@ -898,8 +906,8 @@ class SessionPod:
 
     async def _drop(self, name: str) -> None:
         """Stop a service and forget it, whatever happens to the caller meanwhile."""
-        health = self._health.pop(name, None)
-        service = self._services.pop(name, None)
+        health = self._health.get(name)
+        service = self._services.get(name)
 
         async def drop() -> None:
             if health is not None and health.task is not None:
@@ -908,6 +916,8 @@ class SessionPod:
                 await asyncio.gather(health.task, return_exceptions=True)
             if service is not None:
                 await service.stop()
+                self._services.pop(name, None)
+            self._health.pop(name, None)
 
         await _finish(asyncio.ensure_future(drop()))
 

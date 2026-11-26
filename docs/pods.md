@@ -101,7 +101,7 @@ it started.
 |---|---|
 | `id` | `hpcsb-` and 32 hexadecimal digits. |
 | `await start_service(spec, wait="started")` | Starts a service and returns it ([Services](#services)). |
-| `services` | The services that started, by name. |
+| `services` | Started services, including failed starts retained for cleanup, by name. |
 | `routes` | Where each upstream is, inside the pod: `{"api": "http://127.0.0.1:18080"}`. |
 | `endpoints` | Where each exposed port is, on the host: `{8000: "/.../exposed/8000.sock"}` ([Exposed ports](#exposed-ports)). |
 | `await expose(port)` | Exposes a port to the host, and returns the path of its socket. |
@@ -296,8 +296,9 @@ raises `SandboxStartError` when the container exits before it is up, or is not u
 provider's `start_timeout_s` (1800 seconds by default), and, with `wait="healthy"`, when the service
 turns unhealthy or its command exits before a check passed, or no check passes within
 `start_timeout_s`. A command that exits after `start_service()` returned does not undo the start:
-`health()` then says `exited`. A failed or cancelled start stops the service and leaves nothing
-behind, and a start that the pod's stop interrupts raises `SandboxStartError`.
+`health()` then says `exited`. A failed or cancelled start stops and cleans up the service. If
+cleanup fails too, the pod retains the service and retries cleanup at its next stop. A start
+that the pod's stop interrupts raises `SandboxStartError`.
 `start_service()` raises `ValueError` before anything starts for a name that is invalid or taken,
 an empty command, a `shm_mb` that is not positive, an unknown ulimit, a soft limit above its hard
 limit, an invalid health check, a `run_as` that is unknown or that the runtime cannot give, or
@@ -643,9 +644,11 @@ map ([Getting started](getting-started.md#check-the-installation)).
   your uid and gid, and the runtime runs with `--userns` as them. The service's `/tmp`, `/var/tmp`,
   `/dev/shm`, `/etc/hosts` and `/etc/resolv.conf`, and the spec's mounts, are bound into the
   container. Pods never use `--network none`, so `allow_network_none` does not matter to them.
-  Services always get the copy layout, whatever `rootfs_layout` says, and with
-  `rootfs_templates=True` they copy the node's template of their image
-  ([Singularity CE and Apptainer](singularity.md)).
+  Services with `run_as="root"` or `run_as="caller"` honor `rootfs_layout`: `copy` extracts
+  or copies each rootfs, while `fuse-overlay` shares the immutable template and writes to a
+  private upper layer. Services with `run_as="subids"` require `copy`; selecting an overlay
+  for them raises `ValueError` before extraction. All layouts preserve the pod's namespaces
+  and its mounts' read-only flags ([Singularity CE and Apptainer](singularity.md)).
 - **enroot.** A service runs `enroot start --rw` on an `enroot create` extraction of its own, with
   `--root` unless the provider has `remap_root=False`, and with the provider's `extra_start_args`.
   Root lives in enroot's own user namespace, nested in the pod's. With `run_as="caller"`, the

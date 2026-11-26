@@ -528,7 +528,8 @@ class SessionProvider(Generic[S]):
         raise NotImplementedError
 
     async def _extract_service(self, image: ResolvedImage, session: Session) -> None:
-        """Fill a pod service's ``session.rootfs``, a plain directory: pods unmount nothing."""
+        """Fill a pod service's rootfs. A provider that mounts it must unmount it in its
+        service's stop and abandoned-service cleanup hooks before deletion."""
         await self._extract(image, session)
 
     async def _stop_abandoned(self, path: Path, record: dict[str, Any] | None) -> bool:

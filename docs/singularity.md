@@ -110,7 +110,16 @@ asyncio.run(main())
 GPUs (`gpu`), `cgroup_limits` and `fakeroot` need the copy layout, and the fuse-overlay layout needs
 templates. Giving `rootfs_layout="fuse-overlay"` together with one of
 them, or with `rootfs_templates=False`, raises `ValueError`; `HPC_SANDBOX_ROOTFS_LAYOUT` leaves such
-a provider on the copy layout. Pod services always get the copy layout.
+a provider on the copy layout. Pod services with `run_as="root"` or `run_as="caller"` use
+the selected layout too: each has a private upper layer over the node's template, with the same
+network, process and mount isolation as the copy layout. They need no `allow_other` FUSE option.
+`run_as="subids"` requires the copy layout and is refused before a service starts on
+`fuse-overlay`, since subordinate users cannot access a mount private to the calling uid.
+
+The provider holds the template's shared users lock until its overlay is unmounted. Service
+shutdown and abandoned-pod cleanup stop processes before unmounting the rootfs; a failed stop
+or unmount retains the session for retry. A pod whose service failed to start also retains that
+service when its cleanup failed. Pod service snapshots remain unsupported.
 
 ## Root in a sandbox
 
@@ -309,7 +318,7 @@ it finds the lock free or not, also:
 
 A pod's service runs as one long-lived `singularity exec` rather than an instance, with
 `--cleanenv`, `--no-eval`, `--writable`, `--containall`, `--no-home` and
-`--no-mount home,cwd,bind-paths`, on a copy-layout root filesystem, with the service's own `/tmp`,
+`--no-mount home,cwd,bind-paths`, on its private copy or overlay root filesystem, with its own `/tmp`,
 `/var/tmp`, `/dev/shm`, `/etc/hosts` and `/etc/resolv.conf` bound in. The launcher runs it in a
 nested user namespace of its own, so the runtime runs unprivileged (its non-setuid starter) even
 where it is installed setuid, and root in the container holds no capability over the pod's network.
