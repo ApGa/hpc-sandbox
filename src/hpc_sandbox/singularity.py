@@ -38,8 +38,9 @@ session deletes only what its sandbox wrote. A snapshot is a copy of the upper
 layer and names the template it lies over; a restore mounts a copy of it over
 that template, so neither copies the image. File operations in the sandbox go
 through FUSE: metadata-heavy ones (``find``, many small files) are slower than
-on a copy. GPUs, cgroup limits and ``--fakeroot`` need the copy layout, and pod
-services always get a copy.
+on a copy. GPUs, cgroup limits and ``--fakeroot`` need the copy layout. Pod
+services running as root or the caller use the same private overlays; services
+that switch to subordinate users need the copy layout.
 
 With ``fakeroot=True`` (copy layout only) an instance starts with ``--fakeroot``:
 commands run as root of a user namespace that maps root to the calling user
@@ -82,7 +83,7 @@ from . import procfs
 from .images import ImageStore, ResolvedImage, SifImages
 from .locks import locked
 from .paths import default_image_cache, should_stage
-from .pods import ANCHOR_SCRIPT, PodService
+from .pods import ANCHOR_SCRIPT, PodService, SessionPod
 from .process import DEFAULT_OUTPUT_LIMIT, ProcessResult, run_process
 from .runtime import PASSED_DESPITE_CLEANENV, ContainerRuntime, instance_pid
 from .sandbox import (
@@ -96,11 +97,12 @@ from .sessions import Session, leased
 from .templates import (
     TEMPLATE_DIR,
     extract_image,
+    hold_template,
     remove_abandoned_extractions,
     rootfs_template,
     template_ready,
 )
-from .types import SandboxError, SandboxSnapshot, SandboxStartError
+from .types import SandboxError, SandboxSnapshot, SandboxStartError, ServiceSpec
 
 if TYPE_CHECKING:
     from .gvisor import GvisorProvider
@@ -277,6 +279,7 @@ class SingularityProvider(SessionProvider["SingularitySandbox"]):
             if conflict:  # a site-wide default this provider cannot take
                 layout = "copy"
         self.rootfs_layout = layout
+        self._overlay_templates: dict[Path, int] = {}
         # A copy of a template creates as many inodes as an extraction: on XFS, 64-128 copies at
         # once took longer than 64-128 extractions (reflinks update refcounts too), so the copy
         # layout extracts per sandbox unless asked; the fuse-overlay layout needs the template as
@@ -284,7 +287,7 @@ class SingularityProvider(SessionProvider["SingularitySandbox"]):
         self.rootfs_templates = (
             layout == "fuse-overlay" if rootfs_templates is None else rootfs_templates
         )
-        self._copy_templates = bool(rootfs_templates)  # in the copy layout, and pod services
+        self._copy_templates = bool(rootfs_templates)  # in the copy layout
 
     def _scratch_directories(self) -> list[Path]:
         assert self.runtime.tmp_dir is not None and self.runtime.cache_dir is not None
@@ -301,12 +304,14 @@ class SingularityProvider(SessionProvider["SingularitySandbox"]):
     async def _extract(self, image: ResolvedImage, session: Session) -> None:
         if self.rootfs_layout == "fuse-overlay":
             template = await self._rootfs_template(image)
-            await mount_overlay(template, session, timeout_s=self.start_timeout_s)
+            await self._mount_overlay(template, session)
             return
         await self._extract_service(image, session)
 
     async def _extract_service(self, image: ResolvedImage, session: Session) -> None:
-        # The copy layout whatever the provider's: nothing unmounts a service's rootfs.
+        if self.rootfs_layout == "fuse-overlay":
+            await self._extract(image, session)
+            return
         if not self._copy_templates:
             await self._extract_into(image, session.rootfs)
             return
@@ -353,7 +358,7 @@ class SingularityProvider(SessionProvider["SingularitySandbox"]):
     async def _restore_overlay(self, source: Path, lower: Path, session: Session) -> None:
         (session.path / OVERLAY_DIR).mkdir(mode=0o700)
         await self.copy_tree(source / "upper", session.path / OVERLAY_DIR / "upper")
-        await mount_overlay(lower, session, timeout_s=self.start_timeout_s, upper_exists=True)
+        await self._mount_overlay(lower, session, upper_exists=True)
         for name, target in (("tmp", session.tmp), ("var-tmp", session.var_tmp)):
             await self.copy_tree(source / name, target)
 
@@ -366,6 +371,27 @@ class SingularityProvider(SessionProvider["SingularitySandbox"]):
         return await rootfs_template(
             image, self.scratch_root / TEMPLATE_DIR, self._extract_into, in_use=_overlay_layers
         )
+
+    async def _mount_overlay(
+        self, lower: Path, session: Session, *, upper_exists: bool = False
+    ) -> None:
+        # Repair uses this same lock to replace a damaged template. Pin the generation before
+        # mounting it, and keep its users lock until the service/instance has been unmounted.
+        # If our owner crashes, the FUSE daemon's open lower descriptors protect it instead.
+        async with locked(lower.parent.parent / f"{lower.parent.name}.lock"):
+            if not template_ready(lower.parent):
+                raise SandboxStartError(f"the template changed before mounting: {lower}")
+            self._overlay_templates[session.path] = await hold_template(lower)
+            await mount_overlay(
+                lower, session, timeout_s=self.start_timeout_s, upper_exists=upper_exists
+            )
+
+    async def _unmount_overlay(self, path: Path) -> bool:
+        unmounted = await unmount_overlay(path)
+        lease = self._overlay_templates.pop(path, None)
+        if lease is not None:
+            os.close(lease)
+        return unmounted
 
     async def _sweep_node(self) -> list[str]:
         errors = await unmount_dead_overlays()
@@ -393,10 +419,16 @@ class SingularityProvider(SessionProvider["SingularitySandbox"]):
                 expected_start_time=str(expected_start) if expected_start else None,
                 grace_s=self.stop_grace_s,
                 timeout_s=self.stop_timeout_s,
-            ) | await unmount_overlay(path)
+            ) | await self._unmount_overlay(path)
         if record is not None and record.get("remap_root") is True:  # it ran with --fakeroot
             await _restore_owner_or_warn(self.runtime, path)
         return stopped
+
+    async def _stop_abandoned_service(self, path: Path, record: dict[str, Any] | None) -> bool:
+        # The pod janitor deletes its services together. Unmount each root only after its
+        # processes have stopped, including a start that failed before recording an anchor.
+        stopped = await super()._stop_abandoned_service(path, record)
+        return stopped | await self._unmount_overlay(path)
 
 
 class SingularitySandbox(SessionSandbox):
@@ -682,7 +714,7 @@ class SingularitySandbox(SessionSandbox):
                 )
             self._instance_may_exist = False
         # Only once nothing runs on it: a session whose instance could not be stopped stays mounted.
-        await unmount_overlay(session.path)
+        await self._provider._unmount_overlay(session.path)
         if self._provider.fakeroot:  # and only once nothing runs that could write more
             await _restore_owner_or_warn(self._runtime, session.path)
 
@@ -934,6 +966,22 @@ class SingularityService(PodService, SingularitySandbox):
     runs with ``--userns`` as them. ``--containall`` gives the container its
     own PID and IPC namespaces too; commands enter all of them.
     """
+
+    def __init__(
+        self, provider: SingularityProvider, pod: SessionPod, service: ServiceSpec
+    ) -> None:
+        if provider.rootfs_layout == "fuse-overlay" and service.run_as == "subids":
+            raise ValueError(
+                "run_as='subids' needs rootfs_layout='copy': a fuse-overlay mount is private "
+                "to the calling uid, so subordinate users cannot access it"
+            )
+        super().__init__(provider, pod, service)
+
+    async def _stop_container(self, session: Session) -> None:
+        await super()._stop_container(session)
+        # This also runs when mounting/preparing failed before a launcher was created. A
+        # failed stop or unmount keeps the session and its lease for a later stop/janitor.
+        await self._provider._unmount_overlay(session.path)
 
     def _userns_options(self) -> list[str]:
         if self.service.run_as == "caller":

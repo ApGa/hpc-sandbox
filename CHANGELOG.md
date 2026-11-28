@@ -53,6 +53,12 @@ one minor release, require a range such as `hpc-sandbox>=0.6,<0.7`.
   tests with gVisor, and **`HPC_SANDBOX_TEST_POD_RUNTIME`** (`singularity` or `enroot`) the pods of
   those of gVisor services. CI runs them with SIF images, and with enroot's on a runner without
   Singularity.
+- **Singularity pod services can use private copy-on-write root filesystems.** With
+  `rootfs_layout="fuse-overlay"`, services running as `root` or `caller` share the node's
+  immutable image template and keep their writes in separate upper layers. Stops and janitors
+  unmount each service before deleting its state, and templates stay leased until unmount.
+  [Pod services](docs/pods.md#requirements-and-site-notes) retain their existing namespace and
+  mount isolation.
 
 ### Changed behaviour
 
@@ -68,6 +74,18 @@ one minor release, require a range such as `hpc-sandbox>=0.6,<0.7`.
   scratch** (`runtime-tmp/`), unless your environment sets them: enroot makes both before every
   command, by default in `$XDG_RUNTIME_DIR`, else `/run`, and in your home directory, which a batch
   job or a CI runner may lack or not let you write. See [Imports](docs/enroot.md#imports).
+
+### Fixed
+
+- **Pods retain services whose startup and cleanup both failed.** A later stop retries their
+  cleanup before the pod's files can be deleted, including a mounted rootfs that could not be
+  unmounted.
+
+### Upgrading
+
+- Pod services now honor `rootfs_layout="fuse-overlay"` instead of silently copying their
+  images. `run_as="subids"` still needs `rootfs_layout="copy"`; an overlay service using that
+  mode is refused before extraction, without widening FUSE access to other users.
 
 ## 0.6.0 (2026-10-29)
 
