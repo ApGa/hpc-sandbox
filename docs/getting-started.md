@@ -25,7 +25,7 @@ this table list; the other rows are needed only for what they name:
 | util-linux `flock` | optional: with it, the background deletions of stopped sandboxes run one at a time per session root; without it, all at once |
 | slirp4netns 0.4 or later, or the one `hpc-sandbox fetch-tools` downloads, and a `/dev/net/tun` that users may open | pods with egress ([Pods](pods.md#egress)) |
 | a range of subordinate ids for your user in `/etc/subuid` and `/etc/subgid`, and shadow-utils' `newuidmap` and `newgidmap` | pods with `users="subids"`, whose services can switch users, with Singularity CE and Apptainer ([Pods](pods.md#subordinate-ids)) |
-| `fuse-overlayfs`, `fusermount3` or `fusermount`, and `/dev/fuse` | Singularity's fuse-overlay layout; janitors need only `fusermount3` or `fusermount` ([Singularity CE and Apptainer](singularity.md#the-fuse-overlay-layout)) |
+| `fuse-overlayfs`, `fusermount3` or `fusermount`, and `/dev/fuse` | the fuse-overlay layout (Singularity and enroot); janitors need only `fusermount3` or `fusermount` ([Singularity CE and Apptainer](singularity.md#the-fuse-overlay-layout), [enroot](enroot.md#root-filesystem)) |
 
 `hpc-sandbox doctor` checks the runtime, the scratch root and the image cache on a node, with
 enroot also the namespaces, `nsenter` and image imports, and with gVisor also runsc's helpers, the

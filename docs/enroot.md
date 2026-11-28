@@ -17,6 +17,7 @@ images in gVisor, on a cluster that has enroot and no Singularity too ([Images](
 | util-linux `nsenter` | every command |
 | unprivileged user namespaces (`/proc/sys/user/max_user_namespaces` above zero) | the launcher's namespaces |
 | `/bin/sh` and `sleep` in the image | the keep-alive loop |
+| `fuse-overlayfs`, `fusermount3` or `fusermount`, and `/dev/fuse` | the fuse-overlay layout only; janitors need only `fusermount3` or `fusermount` |
 
 Run the process that starts the sandboxes on the host, not inside a container ([Site
 notes](#site-notes)). [Getting started](getting-started.md) lists what every provider needs.
@@ -103,11 +104,22 @@ Batch-job, GPU and other variables are dropped. Besides:
 
 ## Root filesystem
 
-`enroot create` extracts the image into the session (`rootfs/`), with enroot's data path set to the
-session directory, and the provider gives your uid read and write access to everything in it. Every
-sandbox gets an extraction of its own, which is the copy layout: `rootfs_layout="copy"` and
-`rootfs_templates` are accepted and change nothing, and `rootfs_layout="fuse-overlay"` raises
-`ValueError`.
+`rootfs_layout` (or `HPC_SANDBOX_ROOTFS_LAYOUT` for a whole job) chooses between two layouts, as
+on the Singularity provider ([Singularity CE and Apptainer](singularity.md#the-fuse-overlay-layout)):
+
+- **`copy` (default):** `enroot create` extracts the image into the session (`rootfs/`), and the
+  provider gives your uid read and write access to everything in it. With `rootfs_templates=True`,
+  each image is extracted once per node into `templates-enroot/` on the scratch root and copied
+  (`cp -a --reflink=auto`) into each session.
+- **`fuse-overlay`:** `session/rootfs/` is a `fuse-overlayfs` mount made by your uid over the
+  node's immutable template in `templates-enroot/` (read-only lower layer) and a private
+  `overlay/upper` layer per sandbox or pod service, without `allow_other`. Giving
+  `rootfs_layout="fuse-overlay"` with `rootfs_templates=False` raises `ValueError`;
+  `HPC_SANDBOX_ROOTFS_LAYOUT=fuse-overlay` falls back to `copy` when `rootfs_templates=False`.
+  The provider holds the template's shared users lock until the overlay is unmounted, and stops
+  and janitors unmount each rootfs before deleting its session. Snapshots of fuse-overlay
+  sandboxes copy only `overlay/upper` (format `hpc-sandbox/fuse-overlay-v1`) alongside
+  `environment.json`, and restore over the same node's template with `rootfs_layout="fuse-overlay"`.
 
 Before the container starts, the provider:
 
@@ -243,7 +255,8 @@ files.
 
 ## Pod services
 
-A pod's service runs `enroot start` on an extraction of its own, under the launcher's `join` form:
+A pod's service runs `enroot start` on its private copy or `fuse-overlay` root filesystem, under
+the launcher's `join` form:
 the container joins the pod's user and network namespaces, with mount, PID, IPC and UTS namespaces
 of its own. Root lives in enroot's own user namespace, nested in the pod's, so commands in the
 service hold no capability over the pod's network. A service with `run_as="caller"` runs as your

@@ -16,7 +16,7 @@ import shutil
 import sys
 from pathlib import Path
 
-STATE = Path(os.environ["FAKE_SINGULARITY_STATE"])
+STATE = Path(os.environ.get("FAKE_FUSE_STATE") or os.environ["FAKE_SINGULARITY_STATE"])
 MOUNTS = STATE / "mounts"
 
 

@@ -1,12 +1,13 @@
 """The node's templates: images extracted once per node, on the scratch root.
 
-The Singularity provider's copy layout copies a template into each sandbox (``rootfs_templates``),
-and its fuse-overlay layout and the gVisor provider use one as the read-only lower layer of each
-sandbox's overlay. Each provider keeps its templates in a directory of its own on the scratch root
-(``templates/`` for Singularity, ``templates-gvisor/`` for gVisor), one per image file, each a
-private directory with the image's root filesystem (``rootfs/``) and a marker that says it is
-complete. Overlay sandboxes hold their template's users lock shared until they stop using it;
-a fuse-overlayfs process also keeps its lower directories open after an owner's crash.
+The Singularity and enroot providers' copy layouts copy a template into each sandbox
+(``rootfs_templates``), and their fuse-overlay layouts and the gVisor provider use one as the
+read-only lower layer of each sandbox's overlay. Each provider keeps its templates in a directory
+of its own on the scratch root (``templates/`` for Singularity, ``templates-enroot/`` for enroot,
+``templates-gvisor/`` for gVisor), one per image file, each a private directory with the image's
+root filesystem (``rootfs/``) and a marker that says it is complete. Overlay sandboxes hold their
+template's users lock shared until they stop using it; a fuse-overlayfs process also keeps its
+lower directories open after an owner's crash.
 """
 
 from __future__ import annotations

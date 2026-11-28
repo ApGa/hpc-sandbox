@@ -458,9 +458,9 @@ hpcsb-8e522ce924b84854b850e8142d581a09 prepared
   Each restore gets a copy of its own, and the snapshot stays.
 - `SandboxSnapshot` is a plain dataclass, so another process on the node can restore a snapshot from
   its fields.
-- A snapshot of a sandbox with Singularity's fuse-overlay layout holds only what the sandbox wrote,
-  and restores over the same node's template of the image, with that layout (see
-  [Singularity CE and Apptainer](singularity.md)).
+- A snapshot of a sandbox with the fuse-overlay layout (Singularity or enroot) holds only what the
+  sandbox wrote, and restores over the same node's template of the image, with that layout (see
+  [Singularity CE and Apptainer](singularity.md) and [enroot](enroot.md#root-filesystem)).
 - A snapshot of a gVisor sandbox holds only what the sandbox wrote, `/tmp` and `/var/tmp` included,
   as gVisor archives it, with the owners and modes of its files, and restores over the same node's
   template of the image ([gVisor](gvisor.md#snapshots-and-restores)).
