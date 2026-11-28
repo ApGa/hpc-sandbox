@@ -63,7 +63,9 @@ jobs:
   # checked against the checksums pinned here; the runsc release is the one the provider was
   # measured with. tests/test_gvisor.py runs in the test job.
   gvisor:
-    runs-on: ubuntu-latest
+    # Pinned to Ubuntu 24.04: the pinned Apptainer .deb links libfuse3-3 and libsubid4, which
+    # Ubuntu 26.04 replaced with libfuse3-4 and libsubid5.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       GVISOR_RELEASE: "20261026.0"
