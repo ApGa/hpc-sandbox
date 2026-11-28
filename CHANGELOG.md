@@ -59,6 +59,15 @@ one minor release, require a range such as `hpc-sandbox>=0.6,<0.7`.
   unmount each service before deleting its state, and templates stay leased until unmount.
   [Pod services](docs/pods.md#requirements-and-site-notes) retain their existing namespace and
   mount isolation.
+- **The enroot provider supports `rootfs_layout="fuse-overlay"` and `rootfs_templates` for both
+  standalone sandboxes and pod services.** Images are extracted once per node into
+  `templates-enroot/` on scratch; with `rootfs_layout="fuse-overlay"` (or
+  `HPC_SANDBOX_ROOTFS_LAYOUT=fuse-overlay`), each sandbox and pod service (`run_as="root"` or
+  `run_as="caller"`) mounts a private `fuse-overlayfs` upper layer over that template, holds its
+  shared template lock until unmount, and unmounts before teardown or janitor cleanup. Snapshots
+  of fuse-overlay enroot sandboxes copy only their upper layer (`hpc-sandbox/fuse-overlay-v1`)
+  and recorded environment, and restore over the same node's template. See
+  [Root filesystem](docs/enroot.md#root-filesystem).
 
 ### Changed behaviour
 

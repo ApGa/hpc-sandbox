@@ -91,8 +91,8 @@ raises `ValueError`; janitors sweep such a root. `cpus` keeps each sandbox to as
 | `allow_network_none=False` | Refuses `network="none"`, and drops the `network_none` capability. Otherwise `network="none"` is always available: the launcher of an enroot sandbox creates its namespaces in a user namespace of its own, and can always add a network namespace. |
 | `stop_grace_s` | Ignored: enroot sandboxes are stopped with SIGKILL. |
 | `cgroup_limits=True` | `ValueError`: the enroot provider applies no cgroup limits, and `memory_mb` arms the memory watchdog. |
-| `rootfs_layout="copy"` | Accepted: `enroot create` extracts each sandbox's root filesystem from its image, which is the copy layout. Any other layout raises `ValueError`, and `HPC_SANDBOX_ROOTFS_LAYOUT` is not read. |
-| `rootfs_templates` | Ignored, for the same reason. |
+| `rootfs_layout` | `$HPC_SANDBOX_ROOTFS_LAYOUT`, else `"copy"`: `"copy"` gives each sandbox or pod service its own root filesystem; `"fuse-overlay"` mounts a private `fuse-overlayfs` upper layer over the node's template in `templates-enroot/` ([enroot](enroot.md#root-filesystem)). Explicit `"fuse-overlay"` with `rootfs_templates=False`, or any unknown value, raises `ValueError`. |
+| `rootfs_templates` | `True` with `"fuse-overlay"`, else `False`: extract each image once per node into `templates-enroot/` on the scratch root; the copy layout then copies that template per sandbox. |
 | `fakeroot=True` | `ValueError`: enroot maps only your uid into a sandbox, so root there cannot switch users. `remap_root` runs commands as root without them. |
 
 ## Where files go
@@ -134,6 +134,7 @@ records.
 | `snapshots/` | One directory per snapshot, `snap-` and 32 hexadecimal digits. | By `delete_snapshot()`. |
 | `images/` | Staged image files; see [Image staging](#image-staging). | Never. |
 | `templates/` | Root filesystems extracted once per image, for Singularity's templates. | Never; janitors delete extractions cut short. |
+| `templates-enroot/` | The same for enroot's templates (`rootfs_templates=True` or `rootfs_layout="fuse-overlay"`). | Never; janitors delete extractions cut short. |
 | `templates-gvisor/` | The same for gVisor sandboxes, whose read-only lower layers they are, with the provider's mount points in `.hpc-sandbox/` ([gVisor](gvisor.md#root-filesystem)). | Never; janitors delete extractions cut short. |
 | `runtime-tmp/`, `runtime-cache/` | The runtime's temporary and cache files; see [The runtime's temporary and cache directories](#the-runtimes-temporary-and-cache-directories). | Never. |
 | `enroot-config/`, `enroot-sysconf/`, `enroot-tools/` | The enroot configuration sandboxes start with, and a helper that imports run. | Never. |
@@ -229,7 +230,7 @@ containers even with `--cleanenv`, and whose URLs may hold credentials. Give the
 | `HPC_SANDBOX_SCRATCH` | Every provider, every command but `fetch-tools` | The scratch root when no `scratch_root` or `--scratch-root` is given; see [The scratch root](#the-scratch-root). |
 | `HPC_SANDBOX_IMAGE_CACHE` | Every provider, every command but `fetch-tools` | The image cache when no `image_cache` or `--image-cache` is given. |
 | `HPC_SANDBOX_RUNTIME` | The command line | The default of `--runtime`: `auto`, `singularity`, `enroot` or `gvisor`. An empty value counts as unset; with any other value, `doctor`, `run`, `pull` and `janitor` exit with status 2 unless `--runtime` is given. The Python API does not read it. |
-| `HPC_SANDBOX_ROOTFS_LAYOUT` | `SingularityProvider` | The default of `rootfs_layout`, for a whole job: `copy` or `fuse-overlay`. Another value raises `ValueError`. A provider whose options need the copy layout stays on it, and `EnrootProvider` ignores the variable. |
+| `HPC_SANDBOX_ROOTFS_LAYOUT` | `SingularityProvider`, `EnrootProvider` | The default of `rootfs_layout`, for a whole job: `copy` or `fuse-overlay`. Another value raises `ValueError`. A provider whose options need the copy layout stays on it. |
 | `HPC_SANDBOX_TOOLS` | Pods, `hpc-sandbox fetch-tools` | Where `fetch-tools` puts the slirp4netns it downloads, and where pods look for it; default `${XDG_CACHE_HOME:-~/.cache}/hpc-sandbox/tools`. |
 | `HPC_SANDBOX_REAL_AUFS2OVLFS` | Internal | Set by `EnrootProvider` in the environment of `enroot import`, for the whiteout converter it wraps. Never read from yours. |
 | `HPC_SANDBOX_INTEGRATION` | Tests only | `1` runs the integration tests, which need a compute node with a container runtime. |

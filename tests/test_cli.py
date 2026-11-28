@@ -264,7 +264,11 @@ def test_a_janitor_sweeps_the_other_runtimes_when_one_cannot_be_set_up(
         return session
 
     enroot = asyncio.run(abandon())
-    monkeypatch.setenv("HPC_SANDBOX_ROOTFS_LAYOUT", "fuse")  # a typo only Singularity reads
+
+    def broken(*args, **kwargs):
+        raise ValueError("simulated singularity setup failure")
+
+    monkeypatch.setattr("hpc_sandbox.cli.SingularityProvider", broken)
     assert main(["janitor", *common(tmp_path)]) == 1
     report = json.loads(capsys.readouterr().out)
     assert report["removed"] == [enroot.name]

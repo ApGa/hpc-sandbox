@@ -868,8 +868,10 @@ map ([Getting started](getting-started.md#check-the-installation)).
   private upper layer. Services with `run_as="subids"` require `copy`; selecting an overlay
   for them raises `ValueError` before extraction. All layouts preserve the pod's namespaces
   and its mounts' read-only flags ([Singularity CE and Apptainer](singularity.md)).
-- **enroot.** A service runs `enroot start --rw` on an `enroot create` extraction of its own, with
-  `--root` unless the provider has `remap_root=False`, and with the provider's `extra_start_args`.
+- **enroot.** A service runs `enroot start --rw` on its private copy or `fuse-overlay` root
+  filesystem (honoring `rootfs_layout` and `rootfs_templates` for both `run_as="root"` and
+  `run_as="caller"`, with immutable templates in `templates-enroot/`), with `--root` unless the
+  provider has `remap_root=False`, and with the provider's `extra_start_args`.
   Root lives in enroot's own user namespace, nested in the pod's. With `run_as="caller"`, the
   launcher first nests a user namespace that maps your uid and gid to the pod's root, and enroot
   runs without `--root` in it. enroot maps one id into a container, so it refuses

@@ -59,6 +59,7 @@ import tempfile
 import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -74,13 +75,34 @@ from .images import (
     is_sif,
     local_path,
 )
+from .overlay import (
+    OVERLAY_DIR,
+    OVERLAY_RECORD,
+    OVERLAY_SNAPSHOT_FORMAT,
+    ROOTFS_LAYOUTS,
+    _overlay_layers,
+    mount_leased_overlay,
+    unmount_dead_overlays,
+    unmount_leased_overlay,
+)
 from .paths import default_image_cache, should_stage
 from .pods import PodService
 from .process import DEFAULT_OUTPUT_LIMIT, ProcessResult, run_process
 from .runtime import RUNTIME_CANDIDATES
-from .sandbox import SessionProvider, SessionSandbox, make_owner_writable, poll
+from .sandbox import (
+    SNAPSHOT_FORMAT,
+    SessionProvider,
+    SessionSandbox,
+    make_owner_writable,
+    poll,
+)
 from .sessions import Session, kill_exact, remove_tree, signal_kill
-from .types import SandboxError, SandboxSpec, SandboxStartError
+from .templates import (
+    remove_abandoned_extractions,
+    rootfs_template,
+    template_ready,
+)
+from .types import SandboxError, SandboxSnapshot, SandboxSpec, SandboxStartError
 
 if TYPE_CHECKING:
     from .gvisor import GvisorProvider
@@ -97,6 +119,7 @@ while :; do sleep 86400 & wait $!; done
 """
 RC_FILE = "rc"
 ANCHOR_LOG = "anchor.log"
+ENROOT_TEMPLATE_DIR = "templates-enroot"
 # The environment of host-side helpers (nsenter): enough to run them, nothing
 # the container could have chosen.
 _HOST_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -578,14 +601,13 @@ class EnrootRuntime:
         )
         return env
 
-    async def extract(self, image: Path, rootfs: Path, *, timeout_s: float) -> None:
+    async def extract(self, image: Path, rootfs: Path, *, timeout_s: float, umask: int = 0) -> None:
         """Extract the squashfs ``image`` into the new directory ``rootfs`` with ``enroot create``,
-        as the enroot provider extracts a sandbox's, and give your uid read and write access to
-        everything in it: how the gVisor provider makes a template of an enroot image.
+        and give your uid read and write access to everything in it.
 
-        It runs with umask 0: unsquashfs, run as you, gives the files it makes your umask, and the
-        other users of a gVisor sandbox need the modes the image gives them. ``rootfs``'s parent
-        should be private."""
+        By default (``umask=0``), unsquashfs preserves the modes the image gives its files, which
+        the other users of a gVisor sandbox need; pass ``umask=-1`` to keep the caller's umask, as
+        the enroot provider does. ``rootfs``'s parent should be private."""
         result = await self.run(
             "create",
             "--name",
@@ -593,7 +615,7 @@ class EnrootRuntime:
             str(image),
             env=self.extraction_environment(rootfs.parent),
             timeout_s=timeout_s,
-            umask=0,
+            umask=umask,
         )
         if result.returncode != 0 or result.timed_out:
             raise SandboxStartError(f"could not extract {image}: {result.detail()}")
@@ -701,12 +723,14 @@ class EnrootProvider(SessionProvider["EnrootSandbox"]):
     ``gpus="all"``; ``allow_network_none=False`` refuses ``network="none"``,
     which is otherwise always available because every sandbox gets its own
     network namespace; ``stop_grace_s`` is ignored because sandboxes are
-    stopped with SIGKILL, and ``rootfs_templates`` because ``enroot create``
-    extracts each sandbox's root filesystem from its image, which is the copy
-    layout (``rootfs_layout="copy"``). ``gpu="rocm"``, ``cgroup_limits=True``,
-    ``rootfs_layout="fuse-overlay"`` and ``fakeroot=True`` (enroot maps only
-    your uid, so root cannot switch users) cannot be honored and raise
-    ValueError, as does a setting given under both names.
+    stopped with SIGKILL; ``rootfs_templates`` shares one node-local extraction
+    per image (in ``templates-enroot/``); and ``rootfs_layout="fuse-overlay"``
+    (or ``HPC_SANDBOX_ROOTFS_LAYOUT=fuse-overlay``) mounts a private
+    ``fuse-overlayfs`` upper layer over that template for both standalone
+    sandboxes and pod services. ``gpu="rocm"``, ``cgroup_limits=True`` and
+    ``fakeroot=True`` (enroot maps only your uid, so root cannot switch users)
+    cannot be honored and raise ValueError, as does a setting given under both
+    names.
 
     Pods (:meth:`start_pod`) find slirp4netns for egress at ``slirp4netns``,
     else on PATH, else as fetched by ``hpc-sandbox fetch-tools``; their
@@ -720,6 +744,7 @@ class EnrootProvider(SessionProvider["EnrootSandbox"]):
     network_none_hint = "network 'none' was turned off with allow_network_none=False"
     name = "enroot"
     sessions_directory = "sessions-enroot"
+    snapshot_formats = (SNAPSHOT_FORMAT, OVERLAY_SNAPSHOT_FORMAT)
 
     def __init__(
         self,
@@ -759,18 +784,21 @@ class EnrootProvider(SessionProvider["EnrootSandbox"]):
             raise ValueError(
                 "the enroot provider cannot apply cgroup limits; memory_mb arms the memory watchdog"
             )
-        if rootfs_layout not in (None, "copy"):
-            raise ValueError(
-                "the enroot provider extracts each sandbox's root filesystem with enroot create "
-                f"(rootfs_layout='copy'), not rootfs_layout={rootfs_layout!r}"
-            )
         if fakeroot:
             raise ValueError(
                 "the enroot provider maps only your uid into a sandbox, so root there cannot "
                 "switch users as with Singularity's fakeroot; remap_root gives root without them"
             )
         del stop_grace_s  # SIGKILL needs no grace period
-        del rootfs_templates  # enroot create extracts every sandbox's root filesystem
+        layout = rootfs_layout or os.environ.get("HPC_SANDBOX_ROOTFS_LAYOUT") or "copy"
+        if layout not in ROOTFS_LAYOUTS:
+            raise ValueError(f"rootfs_layout must be one of {ROOTFS_LAYOUTS}, not {layout!r}")
+        if layout == "fuse-overlay":
+            conflict = "it needs rootfs_templates" if rootfs_templates is False else None
+            if conflict and rootfs_layout is not None:
+                raise ValueError(f"the fuse-overlay layout {conflict}")
+            if conflict:  # a site-wide default this provider cannot take
+                layout = "copy"
         super().__init__(
             scratch_root=scratch_root,
             default_timeout_s=default_timeout_s,
@@ -811,6 +839,12 @@ class EnrootProvider(SessionProvider["EnrootSandbox"]):
             | ({"network_none"} if allow_network_none is not False else set())
             | ({"gpu"} if gpus else set())
         )
+        self.rootfs_layout = layout
+        self._overlay_templates: dict[Path, int] = {}
+        self.rootfs_templates = (
+            layout == "fuse-overlay" if rootfs_templates is None else rootfs_templates
+        )
+        self._copy_templates = bool(rootfs_templates)  # in the copy layout
         self._take_gvisor(gvisor)
         self._sysconf: asyncio.Future[None] | None = None
 
@@ -857,31 +891,117 @@ class EnrootProvider(SessionProvider["EnrootSandbox"]):
             )
 
     async def _extract(self, image: ResolvedImage, session: Session) -> None:
-        result = await self.runtime.run(
-            "create",
-            "--name",
-            session.rootfs.name,
-            str(image.path),
-            env=self.runtime.container_environment(
-                session, remap_root=self.remap_root, gpus=self.gpus
-            ),
-            timeout_s=self.start_timeout_s,
-        )
-        if result.returncode != 0 or result.timed_out:
-            raise SandboxStartError(
-                f"could not create a rootfs from {image.path}: {result.detail()}"
+        if self.rootfs_layout == "fuse-overlay":
+            template = await self._rootfs_template(image)
+            await self._mount_overlay(template, session)
+            return
+        await self._extract_service(image, session)
+
+    async def _extract_service(self, image: ResolvedImage, session: Session) -> None:
+        if self.rootfs_layout == "fuse-overlay":
+            await self._extract(image, session)
+            return
+        if not self._copy_templates:
+            await self._extract_into(image, session.rootfs)
+            return
+        await self.copy_tree(await self._rootfs_template(image), session.rootfs)
+
+    async def restore(self, snapshot: SandboxSnapshot, spec: Any) -> EnrootSandbox:
+        """Start a sandbox for ``spec`` whose files come from ``snapshot``; a fuse-overlay
+        sandbox's snapshot (its upper layer) is mounted over the template it was taken over, with
+        a copy of that upper layer."""
+        if snapshot.metadata.get("format") != OVERLAY_SNAPSHOT_FORMAT:
+            return await super().restore(snapshot, spec)
+        self._check(spec)
+        source = self._snapshot_dir(snapshot)
+        if snapshot.image != spec.image:
+            raise ValueError(f"snapshot {snapshot.id} is of {snapshot.image!r}, not {spec.image!r}")
+        if self.rootfs_layout != "fuse-overlay":
+            raise ValueError(
+                f"snapshot {snapshot.id} is of a fuse-overlay sandbox; "
+                "restore it with rootfs_layout='fuse-overlay'"
             )
-        await asyncio.to_thread(make_owner_writable, session.rootfs)
+        lower = self._snapshot_lower(snapshot)
+        await self._prepare()
+        return await self._launch(
+            spec, partial(self._restore_overlay, source, lower), restored=True
+        )
+
+    def _snapshot_lower(self, snapshot: SandboxSnapshot) -> Path:
+        """The template a fuse-overlay snapshot lies over: one of this node's complete templates,
+        or ValueError."""
+        lower = Path(str(snapshot.metadata.get("lower", "")))
+        templates = self.scratch_root / ENROOT_TEMPLATE_DIR
+        if (
+            lower.name != "rootfs"
+            or lower.parent.parent != templates
+            or not template_ready(lower.parent)
+        ):
+            raise ValueError(
+                f"snapshot {snapshot.id} lies over {str(lower)!r}, which is not a template of this "
+                f"node (in {templates})"
+            )
+        return lower
+
+    async def _restore_overlay(self, source: Path, lower: Path, session: Session) -> None:
+        (session.path / OVERLAY_DIR).mkdir(mode=0o700)
+        await self.copy_tree(source / "upper", session.path / OVERLAY_DIR / "upper")
+        await self._mount_overlay(lower, session, upper_exists=True)
+        for name, target in (("tmp", session.tmp), ("var-tmp", session.var_tmp)):
+            await self.copy_tree(source / name, target)
+        if (source / ENVIRONMENT_FILE).is_file():
+            await asyncio.to_thread(
+                shutil.copyfile, source / ENVIRONMENT_FILE, session.path / ENVIRONMENT_FILE
+            )
+
+    async def _extract_into(self, image: ResolvedImage, rootfs: Path) -> None:
+        await self.runtime.extract(image.path, rootfs, timeout_s=self.start_timeout_s, umask=-1)
+
+    async def _rootfs_template(self, image: ResolvedImage) -> Path:
+        """This node's extracted root filesystem of ``image``, which copy layout sandboxes copy
+        and fuse-overlay sandboxes mount as their lower layer (:func:`rootfs_template`)."""
+        return await rootfs_template(
+            image,
+            self.scratch_root / ENROOT_TEMPLATE_DIR,
+            self._extract_into,
+            in_use=_overlay_layers,
+        )
+
+    async def _mount_overlay(
+        self, lower: Path, session: Session, *, upper_exists: bool = False
+    ) -> None:
+        await mount_leased_overlay(
+            lower,
+            session,
+            self._overlay_templates,
+            timeout_s=self.start_timeout_s,
+            upper_exists=upper_exists,
+        )
+
+    async def _unmount_overlay(self, path: Path) -> bool:
+        return await unmount_leased_overlay(path, self._overlay_templates)
+
+    async def _sweep_node(self) -> list[str]:
+        errors = await unmount_dead_overlays()
+        templates = self.scratch_root / ENROOT_TEMPLATE_DIR
+        return errors + await asyncio.to_thread(
+            remove_abandoned_extractions, templates, _overlay_layers
+        )
 
     async def _stop_abandoned(self, path: Path, record: dict[str, Any] | None) -> bool:
-        if record is None:
-            return False
-        processes = []
-        for role in ("init", "anchor"):  # the init first, so its parent can reap it
-            pid, started = record.get(f"{role}_pid"), record.get(f"{role}_start_time")
-            if isinstance(pid, int) and isinstance(started, str):
-                processes.append((pid, started))
-        return await asyncio.to_thread(kill_exact, processes, path.name)
+        stopped = False
+        if record is not None:
+            processes = []
+            for role in ("init", "anchor"):  # the init first, so its parent can reap it
+                pid, started = record.get(f"{role}_pid"), record.get(f"{role}_start_time")
+                if isinstance(pid, int) and isinstance(started, str):
+                    processes.append((pid, started))
+            stopped = await asyncio.to_thread(kill_exact, processes, path.name)
+        return stopped | await self._unmount_overlay(path)
+
+    async def _stop_abandoned_service(self, path: Path, record: dict[str, Any] | None) -> bool:
+        stopped = await super()._stop_abandoned_service(path, record)
+        return stopped | await self._unmount_overlay(path)
 
 
 class EnrootSandbox(SessionSandbox):
@@ -945,7 +1065,23 @@ class EnrootSandbox(SessionSandbox):
 
     def _prepare_snapshot(self) -> None:
         assert self._session is not None
+        record_path = self._session.path / OVERLAY_RECORD
+        if record_path.exists():
+            record = json.loads(record_path.read_text())
+            make_placeholders_readable(Path(record["upper"]))
+            return
         make_placeholders_readable(self._session.rootfs)
+
+    async def _snapshot_rootfs(self, target: Path) -> tuple[str, dict[str, Any]]:
+        """A fuse-overlay sandbox's snapshot is its upper layer, what it wrote over the node's
+        template (which never changes); a copy-layout sandbox's is its whole rootfs."""
+        assert self._session is not None
+        record_path = self._session.path / OVERLAY_RECORD
+        if not record_path.exists():
+            return await super()._snapshot_rootfs(target)
+        record = json.loads(record_path.read_text())
+        await self._provider.copy_tree(Path(record["upper"]), target / "upper")
+        return OVERLAY_SNAPSHOT_FORMAT, {"lower": record["lower"]}
 
     def _snapshot_files(self, target: Path) -> None:
         # The environment a restore gives its commands: not the rootfs's
@@ -1150,22 +1286,24 @@ class EnrootSandbox(SessionSandbox):
 
     async def _stop_container(self, session: Session) -> None:
         anchor = self._anchor
-        if anchor is None:
-            return
-        if anchor.poll() is None:
-            init = self._init_pid
-            if init is None:  # startup failed before the init was identified
-                init = next(iter(procfs.children(anchor.pid)), None)
-            started = procfs.owned_live_start_time(init) if init is not None else None
-            if init is not None and started is not None and init in procfs.children(anchor.pid):
-                signal_kill(init)  # its parent, the launcher, reaps it and exits
-            if await poll(anchor.poll, _KILL_WAIT_S) is None:
-                anchor.kill()
-            if await poll(anchor.poll, self._provider.stop_timeout_s) is None:
-                raise SandboxError(f"the launcher of sandbox {self.id} survived SIGKILL")
-        if self._init_pid is not None and self._container_alive():
-            raise SandboxError(f"the container init of sandbox {self.id} survived teardown")
-        self._anchor = None
+        if anchor is not None:
+            if anchor.poll() is None:
+                init = self._init_pid
+                if init is None:  # startup failed before the init was identified
+                    init = next(iter(procfs.children(anchor.pid)), None)
+                started = procfs.owned_live_start_time(init) if init is not None else None
+                if init is not None and started is not None and init in procfs.children(anchor.pid):
+                    signal_kill(init)  # its parent, the launcher, reaps it and exits
+                if await poll(anchor.poll, _KILL_WAIT_S) is None:
+                    anchor.kill()
+                if await poll(anchor.poll, self._provider.stop_timeout_s) is None:
+                    raise SandboxError(f"the launcher of sandbox {self.id} survived SIGKILL")
+            if self._init_pid is not None and self._container_alive():
+                raise SandboxError(f"the container init of sandbox {self.id} survived teardown")
+            self._anchor = None
+        # Only once nothing runs on it: a session whose container could not be stopped stays
+        # mounted. Also runs if mounting/preparing failed before the launcher started.
+        await self._provider._unmount_overlay(session.path)
 
 
 class EnrootService(PodService, EnrootSandbox):
@@ -1180,6 +1318,12 @@ class EnrootService(PodService, EnrootSandbox):
     """
 
     run_modes = ("root", "caller")
+
+    async def _stop_container(self, session: Session) -> None:
+        await super()._stop_container(session)
+        # This also runs when mounting/preparing failed before a launcher was created. A
+        # failed stop or unmount keeps the session and its lease for a later stop/janitor.
+        await self._provider._unmount_overlay(session.path)
 
     def _userns_options(self) -> list[str]:
         if self.service.run_as == "caller":

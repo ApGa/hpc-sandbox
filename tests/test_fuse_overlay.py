@@ -33,6 +33,7 @@ from hpc_sandbox import (
     ServiceSpec,
     procfs,
 )
+from hpc_sandbox import overlay as overlay_module
 from hpc_sandbox import singularity as singularity_module
 from hpc_sandbox.singularity import OVERLAY_RECORD, OVERLAY_SNAPSHOT_FORMAT
 from hpc_sandbox.templates import TEMPLATE_DIR
@@ -58,6 +59,7 @@ def fake_fuse(tmp_path: Path, fake_runtime: FakeRuntime, monkeypatch: pytest.Mon
     def mounted(path: Path) -> bool:
         return any(json.loads(p.read_text())["mountpoint"] == str(path) for p in mounts.glob("*"))
 
+    monkeypatch.setattr(overlay_module, "_mounted", mounted)
     monkeypatch.setattr(singularity_module, "_mounted", mounted)
     return fake_runtime.state
 
@@ -185,8 +187,8 @@ print([_mounted(path) for path in paths])
 
 
 async def test_janitors_unmount_dead_overlays_wherever_they_lie(tmp_path, sshfs, monkeypatch):
-    monkeypatch.setattr(singularity_module, "OVERLAY_FSTYPE", "fuse.sshfs")
-    monkeypatch.setattr(singularity_module, "OVERLAY_DAEMON", "sshfs")
+    monkeypatch.setattr(overlay_module, "OVERLAY_FSTYPE", "fuse.sshfs")
+    monkeypatch.setattr(overlay_module, "OVERLAY_DAEMON", "sshfs")
     sessions = tmp_path / "a-killed-job" / "sessions"
     dead = sessions / f"hpcsb-{'a' * 32}" / "rootfs"
     trashed = sessions / ".trash" / f"hpcsb-{'b' * 32}.12-345.0123abcd" / "rootfs"
@@ -232,11 +234,11 @@ def test_a_served_overlay_is_live_wherever_it_shows_up(tmp_path, monkeypatch):
             f"102 50 0:78 / {other} rw {kind}",
         ]
     )
-    monkeypatch.setattr(singularity_module, "_served_overlays", lambda: {str(served)})
-    monkeypatch.setattr(singularity_module, "leased", lambda path: False)
-    assert singularity_module._unserved_overlays(mountinfo) == [str(other)]
+    monkeypatch.setattr(overlay_module, "_served_overlays", lambda: {str(served)})
+    monkeypatch.setattr(overlay_module, "leased", lambda path: False)
+    assert overlay_module._unserved_overlays(mountinfo) == [str(other)]
     other.parent.chmod(0o755)  # not a session of this uid's: none of its business
-    assert singularity_module._unserved_overlays(mountinfo) == []
+    assert overlay_module._unserved_overlays(mountinfo) == []
 
 
 def test_mount_points_that_are_not_utf_8_break_nothing(tmp_path):

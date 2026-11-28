@@ -27,6 +27,7 @@ from hpc_sandbox import (
     SandboxStartError,
     ServiceSpec,
 )
+from hpc_sandbox import overlay as overlay_module
 from hpc_sandbox import singularity as singularity_module
 from hpc_sandbox.pods import PodService
 from hpc_sandbox.singularity import OVERLAY_RECORD, SingularityService
@@ -182,7 +183,7 @@ async def test_failed_teardown_preserves_service_and_mount_for_retry(
                 async def fail(path):
                     raise SandboxError("injected overlay unmount failure")
 
-                patch.setattr(singularity_module, "unmount_overlay", fail)
+                patch.setattr(overlay_module, "unmount_overlay", fail)
             with pytest.raises(SandboxError, match="injected"):
                 await stop()
             assert pod.path.exists() and path.exists()
@@ -217,7 +218,7 @@ async def test_failed_start_cleanup_cannot_leave_a_mount_under_a_deleted_pod(
     try:
         with monkeypatch.context() as patch:
             patch.setattr(SingularityService, "_prepare_service_rootfs", prepare)
-            patch.setattr(singularity_module, "unmount_overlay", fail)
+            patch.setattr(overlay_module, "unmount_overlay", fail)
             with pytest.raises(SandboxStartError, match="cleanup failed"):
                 await pod.start_service(ServiceSpec("broken", SandboxSpec(image=str(sif))))
             (service,) = attempted
@@ -253,7 +254,7 @@ async def test_failed_healthcheck_cleanup_keeps_name_and_template_lease_until_po
     lease_probe = None
     try:
         with monkeypatch.context() as patch:
-            patch.setattr(singularity_module, "unmount_overlay", fail)
+            patch.setattr(overlay_module, "unmount_overlay", fail)
             with pytest.raises(SandboxError, match="healthcheck cleanup unmount failure"):
                 await pod.start_service(spec, wait="healthy")
             assert set(pod.services) == {spec.name}
@@ -357,7 +358,7 @@ async def test_reap_unmounts_crashed_owner_services_before_deleting_the_pod(
             async def fail(path):
                 raise SandboxError("injected reap unmount failure")
 
-            patch.setattr(singularity_module, "unmount_overlay", fail)
+            patch.setattr(overlay_module, "unmount_overlay", fail)
             report = await provider.reap()
             assert report.errors and output["pod"] not in report.removed
             assert all(path.exists() for path in paths)

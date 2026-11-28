@@ -635,15 +635,30 @@ def test_fakeroot_is_refused_since_enroot_maps_only_the_callers_uid(tmp_path, fa
         make_enroot_provider(tmp_path, fakeroot=True)
 
 
-def test_rootfs_options_mean_the_copy_layout(tmp_path, fake_enroot, monkeypatch):
-    # Singularity's site-wide default does not reach enroot.
+def test_rootfs_options_follow_layout_and_template_rules(tmp_path, fake_enroot, monkeypatch):
+    monkeypatch.delenv("HPC_SANDBOX_ROOTFS_LAYOUT", raising=False)
+    default = make_enroot_provider(tmp_path)
+    assert default.rootfs_layout == "copy" and default.rootfs_templates is False
+
+    copied = make_enroot_provider(tmp_path, rootfs_layout="copy", rootfs_templates=True)
+    assert copied.rootfs_layout == "copy" and copied.rootfs_templates is True
+
+    overlay = make_enroot_provider(tmp_path, rootfs_layout="fuse-overlay")
+    assert overlay.rootfs_layout == "fuse-overlay" and overlay.rootfs_templates is True
+
+    overlay_gpu = make_enroot_provider(tmp_path, rootfs_layout="fuse-overlay", gpu="nv")
+    assert overlay_gpu.rootfs_layout == "fuse-overlay" and overlay_gpu.gpus == "all"
+
+    with pytest.raises(ValueError, match="rootfs_layout must be one of"):
+        make_enroot_provider(tmp_path, rootfs_layout="overlay")
+    with pytest.raises(ValueError, match="needs rootfs_templates"):
+        make_enroot_provider(tmp_path, rootfs_layout="fuse-overlay", rootfs_templates=False)
+
     monkeypatch.setenv("HPC_SANDBOX_ROOTFS_LAYOUT", "fuse-overlay")
-    make_enroot_provider(tmp_path)
-    make_enroot_provider(tmp_path, rootfs_layout="copy", rootfs_templates=True)
-    make_enroot_provider(tmp_path, rootfs_templates=False)
-    for layout in ("fuse-overlay", "overlay"):
-        with pytest.raises(ValueError, match="enroot create"):
-            make_enroot_provider(tmp_path, rootfs_layout=layout)
+    assert make_enroot_provider(tmp_path).rootfs_layout == "fuse-overlay"
+    assert make_enroot_provider(tmp_path, rootfs_layout="copy").rootfs_layout == "copy"
+    assert make_enroot_provider(tmp_path, rootfs_templates=False).rootfs_layout == "copy"
+    assert make_enroot_provider(tmp_path, gpu="nv").rootfs_layout == "fuse-overlay"
 
 
 async def test_network_none_can_be_turned_off(tmp_path, sqsh):

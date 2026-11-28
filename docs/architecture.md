@@ -71,7 +71,7 @@ Everything a sandbox writes is on node-local scratch, below the scratch root:
 | `pods-singularity/`, `pods-enroot/` | one session per pod, holding its services' sessions in `services/` and the sockets of its exposed ports in `exposed/` |
 | `snapshots/` | snapshots, one `snap-<32 hex digits>` directory each |
 | `images/` | images staged from an image cache on another filesystem, and the remembered digests of local images |
-| `templates/`, `templates-gvisor/` | the templates of Singularity sandboxes, and those of gVisor sandboxes |
+| `templates/`, `templates-enroot/`, `templates-gvisor/` | the templates of Singularity, enroot and gVisor sandboxes |
 | `runtime-tmp/`, `runtime-cache/` | the runtime's temporary and cache directories |
 | `enroot-config/`, `enroot-sysconf/`, `enroot-tools/` | enroot's empty user configuration, the system configurations the provider writes, and its import wrapper |
 
