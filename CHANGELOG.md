@@ -2,9 +2,9 @@
 
 What each release of hpc-sandbox changes. Its version is below 1.0: a minor release (0.4.0) may
 change the Python API or the command line, and a patch release (0.3.1) only fixes bugs. To stay on
-one minor release, require a range such as `hpc-sandbox>=0.6,<0.7`.
+one minor release, require a range such as `hpc-sandbox>=0.7,<0.8`.
 
-## 0.7.0 (unreleased)
+## 0.7.0 (2026-11-28)
 
 ### Added
 
