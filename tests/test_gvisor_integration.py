@@ -43,15 +43,18 @@ IMAGES: Any = os.environ.get("HPC_SANDBOX_TEST_GVISOR_IMAGES") or None
 IMAGES_RUNTIMES = {
     "sif": "singularity or apptainer",
     "enroot": "enroot",
-    "any": "singularity, apptainer or enroot",
+    "oci": "built-in OCI loader",
+    "any": "built-in OCI loader",
 }
 
 
 def images_runtime_found(images: str | None) -> bool:
-    """Whether the runtime of ``images`` (``sif``, ``enroot``, or None for either) is on PATH."""
+    """Whether the runtime of ``images`` (``sif``, ``enroot``, ``oci``, or None) is available."""
+    if images in (None, "oci"):
+        return True
     singularity = any(shutil.which(binary) for binary in RUNTIME_CANDIDATES)
     enroot = shutil.which("enroot") is not None
-    return {"sif": singularity, "enroot": enroot}.get(images or "", singularity or enroot)
+    return {"sif": singularity, "enroot": enroot}.get(images, False)
 
 
 pytestmark = [

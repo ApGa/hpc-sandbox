@@ -6,8 +6,9 @@ host. Root in a sandbox holds every capability, but only towards the Sentry: it 
 systems, create namespaces, switch users, trace processes and set firewall rules, which workloads
 ask Docker's privileged mode for, and none of it reaches the host's kernel. The provider is opt-in:
 nothing picks it unless you ask for it (`GvisorProvider()`, or `--runtime gvisor` on the command
-line). Its images are SIF images, which Singularity CE or Apptainer pulls, or squashfs images,
-which enroot imports, so it runs on a cluster that has either ([Images](#images)). It also runs
+line). Its images can be SIF images (pulled by Singularity CE or Apptainer), squashfs images
+(imported by enroot), or OCI images pulled and extracted directly with Python's standard library
+alone (`images="oci"`, needing neither Singularity nor enroot) ([Images](#images)). It also runs
 services of Singularity and enroot pods, whose other services stay on their runtime
 ([Pod services](#pod-services)). [Architecture](architecture.md) describes what every provider
 shares.
@@ -47,8 +48,8 @@ exists, and each command's `runsc exec` takes about 7 ms.
 |---|---|
 | `runsc` on `PATH`, or the `binary` option, with the `gvisor-bin/` directory of its release beside it | every sandbox |
 | unprivileged user namespaces | every sandbox: rootless runsc makes one |
-| Singularity CE or Apptainer (`singularity`, else `apptainer`, on `PATH`, or the `singularity_binary` option), or enroot (`enroot` on `PATH`, or the `enroot_binary` option) with its `+caps` package and squashfs-tools' `unsquashfs`, as the enroot provider needs them ([enroot](enroot.md#requirements)) | pulling and extracting images: SIF images with Singularity CE or Apptainer, squashfs images with enroot ([Images](#images)) |
-| `/bin/sh`, `sleep` and `cat` in the image | the keep-alive loop, and reading the image's environment |
+| Singularity CE or Apptainer (`singularity`, else `apptainer`, on `PATH`, or `singularity_binary`), or enroot (`enroot` on `PATH`, or `enroot_binary`) with its `+caps` package and `unsquashfs` | optional: only for `images="sif"` or `images="enroot"`; `images="oci"` pulls and extracts OCI images directly with no container runtime ([Images](#images)) |
+| `/bin/sh`, `sleep` and `cat` in the image | the keep-alive loop, and reading SIF/enroot image environments |
 | `mkdir` and `mount` in the image | binds whose targets the image lacks ([Root filesystem](#root-filesystem)) |
 
 Run the process that starts the sandboxes on the host, or in a container of
@@ -124,6 +125,13 @@ deleted alike:
   run. The extraction runs with umask 0: run as you, `unsquashfs` gives the files it makes your
   umask, and with one stricter than 022, the other users in the sandbox could not run the image's
   programs. The template's directory is private to your uid, whatever the modes inside it.
+- An OCI image (`images="oci"`) is pulled directly over OCI Distribution Spec v2 (supporting
+  `docker://` references, local `.oci.tar` / `oci-archive:` tarballs, and local `oci:` layout
+  directories, with anonymous Bearer auth and `~/.docker/config.json` credentials) and extracted
+  layer by layer in pure Python with OCI whiteout handling (`.wh.*` and `.wh..wh..opq`). Its
+  `Env` is read straight from the OCI image config JSON stored in `/.hpc-sandbox/oci-config.json`.
+  When `images` is unset, `GvisorProvider` picks `"sif"` if Singularity/Apptainer is found, else
+  `"enroot"` if enroot is found, else `"oci"`.
 
 Either way, your uid can then read and write everything in the template, which is the sandbox's
 read-only lower layer. gVisor's overlay (`--overlay2=root:dir=<session>/overlay`) keeps what the

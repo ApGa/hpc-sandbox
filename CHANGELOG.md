@@ -4,6 +4,20 @@ What each release of hpc-sandbox changes. Its version is below 1.0: a minor rele
 change the Python API or the command line, and a patch release (0.3.1) only fixes bugs. To stay on
 one minor release, require a range such as `hpc-sandbox>=0.7,<0.8`.
 
+## 0.8.0 (unreleased)
+
+### Added
+
+- **gVisor can load OCI images directly without Singularity/Apptainer or enroot (`images="oci"`).**
+  `GvisorProvider(images="oci")` pulls remote OCI references (`docker://repo:tag`,
+  `docker://repo@sha256:<hex>`, bare `repo:tag`) directly over OCI Distribution Spec v2 with
+  Python's standard library (supporting Bearer tokens, `~/.docker/config.json` Basic auth, and
+  multi-arch index resolution), accepts local OCI archives (`.oci.tar` / `.tar` / `oci-archive:`)
+  and local OCI layout directories (`oci:`), extracts layers with OCI whiteout semantics into
+  `templates-gvisor/`, and reads `Env` straight from the OCI image config JSON. When `images` is
+  unset, `GvisorProvider` now falls back to `"oci"` if neither Singularity/Apptainer nor enroot is
+  installed. See [gVisor](docs/gvisor.md#root-filesystem).
+
 ## 0.7.0 (2026-11-28)
 
 ### Added

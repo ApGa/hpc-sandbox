@@ -511,8 +511,17 @@ async def _gvisor_image_checks(report: _Report, provider: GvisorProvider) -> Non
         chosen = f"images={kind!r}"
     elif kind == "sif":
         chosen = "Singularity CE or Apptainer is here"
-    else:
+    elif kind == "enroot":
         chosen = "enroot is here, and neither Singularity CE nor Apptainer"
+    else:
+        chosen = "direct OCI loader (neither Singularity CE/Apptainer nor enroot found)"
+    if kind == "oci":
+        report.line(
+            "ok",
+            "images",
+            f"OCI images, pulled and extracted directly ({chosen})",
+        )
+        return
     runtime = provider.enroot_runtime if kind == "enroot" else provider.image_runtime
     what = "squashfs images, imported and extracted by enroot" if kind == "enroot" else "SIF images"
     try:
