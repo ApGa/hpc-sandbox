@@ -952,10 +952,7 @@ async def test_images_follow_the_runtimes_found(tmp_path, fake_runsc, fake_enroo
     with pytest.raises(SandboxStartError, match=message):
         await asked.start(spec)
     hide_from_path(monkeypatch, "enroot")
-    with pytest.raises(
-        SandboxStartError, match="Singularity CE or Apptainer .* or enroot .*neither"
-    ):
-        await make_gvisor_provider(tmp_path).start(spec)
+    assert make_gvisor_provider(tmp_path).image_kind == "oci"
     asked = make_gvisor_provider(tmp_path, images="enroot")
     with pytest.raises(SandboxStartError, match=r"enroot images need enroot: .*enroot_binary"):
         await asked.start(spec)
@@ -1119,5 +1116,5 @@ async def test_doctor_names_the_images_and_checks_their_tools(
     hide_from_path(monkeypatch, "enroot")
     code = await asyncio.to_thread(cli_main, ["doctor", *common])
     out = capsys.readouterr().out
-    assert code == 1 and "[FAIL] images: the gvisor provider needs Singularity CE" in out, out
+    assert code == 0 and "[  ok] images: OCI images, pulled and extracted directly" in out, out
     assert "image staging:" in out  # the lines after it still come

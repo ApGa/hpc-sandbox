@@ -90,6 +90,7 @@ from .anchor import cpu_list
 from .enroot import EnrootRuntime, SquashfsImages
 from .images import ImageStore, ResolvedImage, SifImages
 from .locks import locked
+from .oci import OciImageConfig, OciImages, extract_oci, oci_environment
 from .paths import default_image_cache, should_stage
 from .pods import DEFAULT_SHM_MB, NAMESERVER, SERVICE_LOG, PodService, write_and_close
 from .process import DEFAULT_OUTPUT_LIMIT, ProcessResult, run_process
@@ -126,9 +127,11 @@ SNAPSHOT_FORMAT = "hpc-sandbox/gvisor-overlay-v1"
 PLATFORMS = ("systrap", "ptrace", "kvm")
 HOST_UDS = ("open", "create", "all")
 #: The gVisor provider's kinds of images (its ``images`` option): SIF files, which Singularity CE or
-#: Apptainer pulls and extracts, or squashfs files, which enroot imports and extracts.
-IMAGES = ("sif", "enroot")
-GvisorImages = Literal["sif", "enroot"]
+#: Apptainer pulls and extracts, squashfs files, which enroot imports and extracts, or OCI images,
+#: pulled and extracted directly with Python's standard library alone.
+IMAGES = ("sif", "enroot", "oci")
+GvisorImages = Literal["sif", "enroot", "oci"]
+OCI_CONFIG_FILE = "oci-config.json"
 #: The gVisor provider's templates, on the scratch root: its own, since each holds its mount
 #: points (:data:`PROVIDER_DIR`).
 TEMPLATE_DIR = "templates-gvisor"
@@ -403,6 +406,7 @@ class GvisorProvider(SessionProvider["GvisorSandbox"]):
                 provider="gvisor",
                 hint=": give it images='sif' for SIF images",
             ),
+            "oci": OciImages(provider="gvisor"),
         }
         # One store of each kind, which share the image cache and the stage directory: their
         # files and pointers have suffixes of their own.
@@ -439,19 +443,15 @@ class GvisorProvider(SessionProvider["GvisorSandbox"]):
     @property
     def image_kind(self) -> GvisorImages:
         """What the provider's own sandboxes run: ``images`` as given, else ``"sif"`` where
-        Singularity CE or Apptainer is found, else ``"enroot"`` where enroot is, as found the first
-        time; :class:`SandboxStartError` where neither is."""
+        Singularity CE or Apptainer is found, else ``"enroot"`` where enroot is, else ``"oci"``
+        (direct OCI registry/archive loading, which needs neither), as found the first time."""
         if self._image_kind is None:
             if self._missing_runtime("sif") is None:
                 self._image_kind = "sif"
             elif self._missing_runtime("enroot") is None:
                 self._image_kind = "enroot"
             else:
-                raise SandboxStartError(
-                    "the gvisor provider needs Singularity CE or Apptainer (singularity, "
-                    "apptainer) for SIF images, or enroot for squashfs images, and found neither: "
-                    "install one, or name it with singularity_binary or enroot_binary"
-                )
+                self._image_kind = "oci"
         return self._image_kind
 
     @property
@@ -460,7 +460,7 @@ class GvisorProvider(SessionProvider["GvisorSandbox"]):
         return self._image_stores[self.image_kind]
 
     def image_store(self, kind: GvisorImages) -> ImageStore:
-        """The store of the images of ``kind``, ``"sif"`` or ``"enroot"``."""
+        """The store of the images of ``kind``, ``"sif"``, ``"enroot"`` or ``"oci"``."""
         return self._image_stores[kind]
 
     def service_image_kind(self, provider: SessionProvider[Any]) -> GvisorImages:
@@ -472,6 +472,8 @@ class GvisorProvider(SessionProvider["GvisorSandbox"]):
 
     def _missing_runtime(self, kind: GvisorImages) -> str | None:
         """Why the runtime that pulls and extracts images of ``kind`` is not found, or None."""
+        if kind == "oci":
+            return None
         runtime = self.enroot_runtime if kind == "enroot" else self.image_runtime
         try:
             runtime.path  # noqa: B018 - looks it up
@@ -484,12 +486,16 @@ class GvisorProvider(SessionProvider["GvisorSandbox"]):
         if (missing := self._missing_runtime(kind)) is None:
             return
         if kind == "enroot":
-            needs, option, other = "enroot", "enroot_binary", "sif"
+            needs, option, others = "enroot", "enroot_binary", "images='sif' or images='oci'"
         else:
-            needs, option, other = "Singularity CE or Apptainer", "singularity_binary", "enroot"
+            needs, option, others = (
+                "Singularity CE or Apptainer",
+                "singularity_binary",
+                "images='enroot' or images='oci'",
+            )
         raise SandboxStartError(
-            f"the gvisor provider's {kind} images need {needs}: {missing}; give it {option}, or "
-            f"images={other!r}"
+            f"the gvisor provider's {kind} images need {needs}: {missing}; "
+            f"give it {option}, or {others}"
         )
 
     async def start(self, spec: SandboxSpec) -> GvisorSandbox:
@@ -543,11 +549,18 @@ class GvisorProvider(SessionProvider["GvisorSandbox"]):
     async def _extract_into(
         self, image: ResolvedImage, rootfs: Path, *, kind: GvisorImages
     ) -> None:
-        if kind == "enroot":
+        oci_config: OciImageConfig | None = None
+        if kind == "oci":
+            oci_config = await asyncio.to_thread(extract_oci, image.path, rootfs)
+        elif kind == "enroot":
             await self.enroot_runtime.extract(image.path, rootfs, timeout_s=self.start_timeout_s)
         else:
             await extract_image(self.image_runtime, image, rootfs, timeout_s=self.start_timeout_s)
         await asyncio.to_thread(prepare_template, rootfs)
+        if oci_config is not None:
+            config_path = rootfs / PROVIDER_DIR / OCI_CONFIG_FILE
+            config_path.write_text(json.dumps(oci_config.to_json(), indent=1) + "\n")
+            config_path.chmod(0o644)
 
     async def restore(self, snapshot: SandboxSnapshot, spec: SandboxSpec) -> GvisorSandbox:
         """Start a sandbox for ``spec`` whose overlay starts from the snapshot's upper layer, over
@@ -951,8 +964,19 @@ class GvisorSandbox(SessionSandbox):
 
     async def _image_environment(self) -> dict[str, str]:
         """The image's environment, which every command gets: the variables its Singularity
-        environment scripts set, or those enroot gives a container of an image it imported
-        (:func:`enroot_environment`)."""
+        environment scripts set, those enroot gives a container of an image it imported
+        (:func:`enroot_environment`), or those in an OCI image's config JSON."""
+        if self._image_kind == "oci":
+            environment: dict[str, str] = {}
+            if self._lower is not None:
+                config_path = self._lower / PROVIDER_DIR / OCI_CONFIG_FILE
+                try:
+                    oci_config = OciImageConfig.from_json(json.loads(config_path.read_text()))
+                    environment = oci_environment(oci_config.env)
+                except (OSError, ValueError) as error:
+                    log.warning("sandbox %s: could not read OCI image config: %s", self.id, error)
+            environment.setdefault("PATH", _HOST_PATH)
+            return environment
         enroot = self._image_kind == "enroot"
         result = await self._spawn(
             ["/bin/sh", "-c", _ENROOT_ENVIRONMENT if enroot else _IMAGE_ENVIRONMENT],

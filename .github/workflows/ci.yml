@@ -74,7 +74,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        images: [sif, enroot]
+        images: [sif, enroot, oci]
     env:
       GVISOR_RELEASE: "20261026.0"
       GVISOR_SHA512: 26e4a327565f5da0f73261a6387e2c20f4695a232e330095a3111b70efd604fdf09d734e8cc8f714dbb5c5607ce8c87ea80b26df549d83a146f2efd5a1af448a
@@ -163,7 +163,8 @@ jobs:
       # picks: SIF images with Apptainer, enroot's without.
       - name: Check the node with doctor
         env:
-          EXPECTED: ${{ matrix.images == 'enroot' && 'squashfs images' || 'SIF images' }}
+          EXPECTED: >-
+            ${{ matrix.images == 'oci' && 'OCI images' || (matrix.images == 'enroot' && 'squashfs images' || 'SIF images') }}
         run: |
           set -o pipefail
           uv run hpc-sandbox doctor --runtime gvisor --image docker://alpine:3.20 \
@@ -175,6 +176,7 @@ jobs:
           HPC_SANDBOX_INTEGRATION: "1"
           HPC_SANDBOX_TEST_RUNTIME: gvisor
           HPC_SANDBOX_TEST_GOJUDGE: ${{ runner.temp }}/go-judge
+          POD_TESTS: ${{ matrix.images == 'oci' && '' || 'tests/test_gvisor_pods_integration.py' }}
         run: >-
-          uv run pytest tests/test_gvisor_integration.py tests/test_gvisor_pods_integration.py
+          uv run pytest tests/test_gvisor_integration.py $POD_TESTS
           tests/test_integration.py -v -ra
