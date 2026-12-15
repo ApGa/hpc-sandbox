@@ -2,11 +2,12 @@
 
 :mod:`hpc_sandbox.enroot` runs this file as a script in a fresh interpreter::
 
-    python -I -S anchor.py PARENT_PID NETWORK -- COMMAND [ARG...]
+    python -I -S anchor.py PARENT_PID NETWORK [--cpus LIST] -- COMMAND [ARG...]
     python -I -S anchor.py PARENT_PID join HOLDER_PID [OPTION...] -- COMMAND [ARG...]
     python -I -S anchor.py PARENT_PID file-owners MANIFEST ROOTFS
     python -I -S anchor.py PARENT_PID exec [--cpus LIST] -- COMMAND [ARG...]
     python -I -S anchor.py PARENT_PID gvisor-service HOLDER_PID [--cpus LIST] -- COMMAND [ARG...]
+    python -I -S anchor.py pin LIST -- COMMAND [ARG...]
 
 The first form starts a sandbox of its own. It
 
@@ -88,7 +89,8 @@ import socket
 import stat
 import struct
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from pathlib import Path
 
 CLONE_NEWNS = 0x00020000
 CLONE_NEWUTS = 0x04000000
@@ -334,7 +336,7 @@ def _shown(parts: tuple[bytes, ...]) -> str:
 def _join(argv: list[str]) -> int:
     """The ``join`` form: a pod service below the holder ``argv[0]``."""
     holder, options, command = argv[0], argv[1 : argv.index("--")], argv[argv.index("--") + 1 :]
-    hostname, rlimits, shm, userns, file_owners = None, [], None, None, None
+    hostname, rlimits, shm, userns, file_owners, cpus = None, [], None, None, None, None
     while options:
         option = options.pop(0)
         if option == "--hostname":
@@ -358,6 +360,8 @@ def _join(argv: list[str]) -> int:
         elif option == "--file-owners":
             manifest, rootfs = options.pop(0), options.pop(0)
             file_owners = (read_file_owners(manifest), rootfs)  # read as the caller, who wrote it
+        elif option == "--cpus" and options:
+            cpus = cpu_list(options.pop(0))
         else:
             raise OSError(22, f"unknown option {option}")
     # The user namespace first: it owns the network namespace.
@@ -367,6 +371,8 @@ def _join(argv: list[str]) -> int:
         print(file_owners_report(skipped, len(file_owners[0])), file=sys.stderr, flush=True)
     _check(_libc.unshare(CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWIPC | CLONE_NEWUTS), "unshare")
     _check(_libc.mount(b"none", b"/", None, MS_REC | MS_PRIVATE, None), "make / private")
+    if cpus is not None:
+        os.sched_setaffinity(0, cpus)
     # The service writes to a pipe this process copies to its own output, as
     # Docker's shim does: what the service opens as /dev/stdout is the pipe.
     # This process copies until everything in the service is gone (no threads
@@ -606,7 +612,38 @@ def _execute(command: list[str]) -> int:
     return 127
 
 
+def pin_command(cpus: Sequence[int] | None, argv: Sequence[str]) -> list[str]:
+    """Wrap ``argv`` with the launcher's ``pin`` form when ``cpus`` is non-empty."""
+    if not cpus:
+        return list(argv)
+    return [
+        sys.executable,
+        "-I",
+        "-S",
+        str(Path(__file__)),
+        "pin",
+        ",".join(map(str, cpus)),
+        "--",
+        *argv,
+    ]
+
+
+def _pin(argv: list[str]) -> int:
+    """The ``pin`` form: keep to the CPUs in ``argv[0]`` and run COMMAND in this process's place."""
+    cpus = cpu_list(argv[0])
+    command = argv[2:]
+    if not command:
+        raise OSError(22, "no command to run")
+    os.sched_setaffinity(0, cpus)
+    for ignored in (signal.SIGPIPE, signal.SIGXFSZ):  # ignored by Python, not by runtimes
+        signal.signal(ignored, signal.SIG_DFL)
+    os.execvp(command[0], command)
+    return 127  # not reached: execvp raises when it fails
+
+
 def main(argv: list[str]) -> int:
+    if len(argv) >= 4 and argv[0] == "pin" and argv[2] == "--":
+        return _pin(argv[1:])
     if len(argv) >= 4 and argv[1] == "exec" and "--" in argv[2:]:
         return _exec(int(argv[0]), argv[2:])
     if len(argv) >= 5 and argv[1] == "gvisor-service" and "--" in argv[3:]:
@@ -627,21 +664,35 @@ def main(argv: list[str]) -> int:
         if skipped := apply_file_owners(entries, argv[3]):
             print(file_owners_report(skipped, len(entries)))
         return 0
-    if len(argv) < 4 or argv[2] != "--" or argv[1] not in ("host", "none"):
+    if len(argv) < 4 or argv[1] not in ("host", "none") or "--" not in argv[2:]:
         print(
-            "usage: anchor.py PARENT_PID host|none -- COMMAND [ARG...]\n"
+            "usage: anchor.py PARENT_PID host|none [--cpus LIST] -- COMMAND [ARG...]\n"
             "       anchor.py PARENT_PID join HOLDER_PID [OPTION...] -- COMMAND [ARG...]\n"
             "       anchor.py PARENT_PID file-owners MANIFEST ROOTFS\n"
             "       anchor.py PARENT_PID exec [--cpus LIST] -- COMMAND [ARG...]\n"
             "       anchor.py PARENT_PID gvisor-service HOLDER_PID [--cpus LIST] -- "
-            "COMMAND [ARG...]",
+            "COMMAND [ARG...]\n"
+            "       anchor.py pin LIST -- COMMAND [ARG...]",
             file=sys.stderr,
         )
         return 2
-    parent, network, command = int(argv[0]), argv[1], argv[3:]
+    separator = argv.index("--", 2)
+    parent, network = int(argv[0]), argv[1]
+    options, command = argv[2:separator], argv[separator + 1 :]
+    cpus = None
+    while options:
+        option = options.pop(0)
+        if option == "--cpus" and options:
+            cpus = cpu_list(options.pop(0))
+        else:
+            raise OSError(22, f"unknown option {option}")
+    if not command:
+        raise OSError(22, "no command to run")
     _die_with_parent()
     if os.getppid() != parent:
         return 1  # the parent died before PR_SET_PDEATHSIG took effect
+    if cpus is not None:
+        os.sched_setaffinity(0, cpus)
     uid, gid = os.getuid(), os.getgid()
     flags = CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWIPC
     if network == "none":

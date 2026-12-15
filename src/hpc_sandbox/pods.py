@@ -73,6 +73,8 @@ from typing import TYPE_CHECKING, Any, Literal, Self, get_args
 
 from . import procfs, subids
 from .anchor import FILE_OWNERS_REPORT
+from .cpus import CPU_LOCK, choose_cpus
+from .locks import locked
 from .process import kill_tree, run_process
 from .sandbox import SessionSandbox, check_env, check_file_owners, environment_script, poll
 from .sessions import Session, create_session, new_instance_name, trash_session_awaiting
@@ -1077,6 +1079,7 @@ class PodService(SessionSandbox):
         self._container: int | None = None
         self._container_start: str | None = None
         self._service_environment: dict[str, str] = {}
+        self._cpus: list[int] | None = None
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}({self.name!r}, pod={self.pod.id!r})"
@@ -1216,6 +1219,8 @@ class PodService(SessionSandbox):
         if self.spec.file_owners is not None:  # a subids service: the pod's namespace maps them
             rootfs = str(self._files / "rootfs")
             options += ["--file-owners", os.path.abspath(self.spec.file_owners), rootfs]
+        if self._cpus:
+            options += ["--cpus", ",".join(map(str, self._cpus))]
         return [
             sys.executable,
             "-I",
@@ -1230,13 +1235,8 @@ class PodService(SessionSandbox):
             *self._runtime_command(self._service_argv()),
         ]
 
-    async def _start_container(self) -> None:
-        provider = self._provider
-        log_path = self._files / SERVICE_LOG
-        if not self.pod.holder_alive():
-            raise SandboxLostError(f"pod {self.pod.id} lost its holder")
+    def _start_service_anchor(self, log_path: Path, environment: dict[str, str]) -> None:
         command = self._anchor_command()
-        environment = self._runtime_environment()
         with log_path.open("wb") as output:
             self._service_anchor = subprocess.Popen(  # noqa: ASYNC220 - a fork and exec
                 command,
@@ -1247,9 +1247,24 @@ class PodService(SessionSandbox):
                 cwd="/",  # never the caller's directory, which nothing in the service needs
                 start_new_session=True,
             )
-        anchor = self._service_anchor
-        self._service_anchor_start = procfs.start_time(anchor.pid)
+        self._service_anchor_start = procfs.start_time(self._service_anchor.pid)
         self._record()
+
+    async def _start_container(self) -> None:
+        provider = self._provider
+        log_path = self._files / SERVICE_LOG
+        if not self.pod.holder_alive():
+            raise SandboxLostError(f"pod {self.pod.id} lost its holder")
+        environment = self._runtime_environment()
+        if self.spec.cpus is None:
+            self._start_service_anchor(log_path, environment)
+        else:
+            # One start at a time chooses CPUs, until its launcher, which names them, runs.
+            async with locked(provider.scratch_root / CPU_LOCK):
+                self._cpus = await asyncio.to_thread(choose_cpus, self.spec.cpus)
+                self._start_service_anchor(log_path, environment)
+        anchor = self._service_anchor
+        assert anchor is not None
         try:
             deadline = time.monotonic() + provider.start_timeout_s
             while not _contains(log_path, f"{READY}\n"):
@@ -1378,6 +1393,7 @@ class PodService(SessionSandbox):
             env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
             output_limit=self._output_limit,
             on_start=on_start,
+            cpus=self._cpus,
         )
 
     def _full_environment(self, env: Mapping[str, str]) -> dict[str, str]:

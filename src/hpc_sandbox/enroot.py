@@ -64,6 +64,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from . import procfs, safefs
+from .cpus import CPU_LOCK, choose_cpus
 from .images import (
     DIGEST,
     LOCAL_PREFIXES,
@@ -75,6 +76,7 @@ from .images import (
     is_sif,
     local_path,
 )
+from .locks import locked
 from .overlay import (
     OVERLAY_DIR,
     OVERLAY_RECORD,
@@ -1015,6 +1017,7 @@ class EnrootSandbox(SessionSandbox):
         self._init_pid: int | None = None
         self._init_start_time: str | None = None
         self._environment: dict[str, str] = {}
+        self._cpus: list[int] | None = None
 
     def _identity(self) -> dict[str, Any]:
         return {
@@ -1152,25 +1155,36 @@ class EnrootSandbox(SessionSandbox):
             mounts.append(f"{source}:{mount.target}:none:x-create={kind},bind,{mode},nosuid")
         return mounts
 
-    async def _start_container(self) -> None:
-        assert self._session is not None
-        session, provider = self._session, self._provider
-        command = [
+    def _anchor_command(self) -> list[str]:
+        cpus = ["--cpus", ",".join(map(str, self._cpus))] if self._cpus else []
+        return [
             sys.executable,
             "-I",
             "-S",
             str(ANCHOR_SCRIPT),
             str(os.getpid()),
             self.spec.network,
+            *cpus,
             "--",
-            provider.runtime.path,
+            self._provider.runtime.path,
             *self._start_args(),
         ]
+
+    async def _start_container(self) -> None:
+        assert self._session is not None
+        session, provider = self._session, self._provider
         environment = provider.runtime.container_environment(
             session, remap_root=provider.remap_root, gpus=provider.gpus, restored=self._restored
         )
         hidden = await asyncio.to_thread(self._hide_rootfs_config) if self._restored else []
-        await self._launch_anchor(command, environment)
+        if self.spec.cpus is None:
+            self._start_anchor(self._anchor_command(), environment)
+        else:
+            # One start at a time chooses CPUs, until its launcher, which names them, runs.
+            async with locked(provider.scratch_root / CPU_LOCK):
+                self._cpus = await asyncio.to_thread(choose_cpus, self.spec.cpus)
+                self._start_anchor(self._anchor_command(), environment)
+        await self._wait_anchor()
         # Only now that enroot is done with them; a failed start deletes the session.
         if hidden:
             await asyncio.to_thread(self._put_back, hidden)
@@ -1198,10 +1212,9 @@ class EnrootSandbox(SessionSandbox):
             self._environment.setdefault("PATH", _HOST_PATH)
         self._record()
 
-    async def _launch_anchor(self, command: list[str], environment: dict[str, str]) -> None:
-        """Start the launcher and wait until the container's keep-alive loop runs."""
+    def _start_anchor(self, command: list[str], environment: dict[str, str]) -> None:
+        """Spawn the launcher and record its identity."""
         assert self._session is not None
-        provider = self._provider
         log_path = self._session.path / ANCHOR_LOG
         with log_path.open("wb") as log:
             # Popen, not asyncio: nothing can interrupt the spawn before the
@@ -1214,9 +1227,14 @@ class EnrootSandbox(SessionSandbox):
                 env=environment,
                 start_new_session=True,
             )
-        anchor = self._anchor
-        self._anchor_start_time = procfs.start_time(anchor.pid)
+        self._anchor_start_time = procfs.start_time(self._anchor.pid)
         self._record()
+
+    async def _wait_anchor(self) -> None:
+        """Wait until the container's keep-alive loop runs."""
+        assert self._session is not None and self._anchor is not None
+        anchor, provider = self._anchor, self._provider
+        log_path = self._session.path / ANCHOR_LOG
         deadline = time.monotonic() + provider.start_timeout_s
         while READY not in _read_lines(log_path):
             if anchor.poll() is not None:
@@ -1273,6 +1291,7 @@ class EnrootSandbox(SessionSandbox):
             env={"PATH": _HOST_PATH},
             output_limit=self._output_limit,
             on_start=on_start,
+            cpus=self._cpus,
         )
 
     def _full_environment(self, env: Mapping[str, str]) -> dict[str, str]:

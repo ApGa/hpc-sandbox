@@ -63,10 +63,8 @@ import asyncio
 import concurrent.futures
 import json
 import logging
-import math
 import os
 import queue
-import random
 import re
 import resource
 import shutil
@@ -77,7 +75,6 @@ import sys
 import threading
 import time
 import uuid
-from collections import Counter
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
@@ -86,7 +83,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
 from . import memory, procfs
-from .anchor import cpu_list
+from .cpus import CPU_LOCK, choose_cpus, cpus_in_use
 from .enroot import EnrootRuntime, SquashfsImages
 from .images import ImageStore, ResolvedImage, SifImages
 from .locks import locked
@@ -144,8 +141,6 @@ MOUNT_POINTS = f"/{PROVIDER_DIR}/mounts"
 #: An empty file in each template's ``/tmp`` that the image left empty, so that gVisor keeps
 #: ``/tmp`` in its overlay.
 KEEP_TMP = ".hpc-sandbox"
-#: On the scratch root: held while a start chooses its CPUs and starts its launcher.
-CPU_LOCK = "cpus.lock"
 # The session's files, besides the shared ones.
 BUNDLE = "config.json"  # the OCI bundle's spec; the session directory is the bundle
 STATE_DIR = "runsc"  # runsc's --root
@@ -617,16 +612,9 @@ class GvisorProvider(SessionProvider["GvisorSandbox"]):
 
     def _choose_cpus(self, cpus: float) -> list[int] | None:
         """The CPUs a sandbox with ``cpus`` runs on: as many as ``cpus`` rounded up, of those this
-        process may use, picking the ones your gVisor sandboxes on this node use least
+        process may use, picking the ones your sandboxes on this node use least
         (:func:`cpus_in_use`) and, among those, from a random one on; None for all of them."""
-        allowed = sorted(os.sched_getaffinity(0))
-        count = math.ceil(cpus)
-        if count >= len(allowed):
-            return None
-        load = cpus_in_use()
-        offset = random.randrange(len(allowed))  # noqa: S311 - spreads ties, no secret
-        order = allowed[offset:] + allowed[:offset]
-        return sorted(sorted(order, key=lambda cpu: load[cpu])[:count])
+        return choose_cpus(cpus)
 
 
 @dataclass(frozen=True)
@@ -1771,39 +1759,8 @@ async def stop_abandoned(path: Path, record: dict[str, Any] | None) -> bool:
     return stopped
 
 
-def cpus_in_use() -> Counter[int]:
-    """How many of your gVisor sandboxes on this node may run on each CPU.
-
-    A sandbox is known by the processes of yours that run ``runsc --rootless`` and end their
-    arguments with its ID: its launcher, whose ``--cpus`` says its CPUs until it runs runsc, and
-    then runsc's own processes, whose CPU affinity does.
-    """
-    sandboxes: dict[str, set[int]] = {}
-    for entry in os.scandir("/proc"):
-        if not entry.name.isdigit():
-            continue
-        pid = int(entry.name)
-        arguments = procfs.argv(pid)
-        if (
-            not arguments
-            or not _SANDBOX_ID.fullmatch(arguments[-1])
-            or arguments[-1] in sandboxes
-            or "--rootless" not in arguments
-            or procfs.owned_live_start_time(pid) is None
-        ):
-            continue
-        try:
-            if str(ANCHOR_SCRIPT) in arguments and "--cpus" in arguments:
-                cpus = cpu_list(arguments[arguments.index("--cpus") + 1])
-            else:
-                cpus = os.sched_getaffinity(pid)
-        except (OSError, ValueError, IndexError):
-            continue
-        sandboxes[arguments[-1]] = set(cpus)
-    load: Counter[int] = Counter()
-    for cpus in sandboxes.values():
-        load.update(cpus)
-    return load
+# Keep CPU_LOCK and cpus_in_use re-exported from hpc_sandbox.gvisor.
+_CPU_EXPORTS = (CPU_LOCK, cpus_in_use)
 
 
 def runsc_processes(state: Path) -> list[tuple[int, str]]:

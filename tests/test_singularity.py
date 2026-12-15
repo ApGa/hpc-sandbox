@@ -562,3 +562,177 @@ def test_mount_points_are_made_as_docker_makes_them_whatever_the_umask(tmp_path:
     made = ("logs", "logs/verifier", "etc", "etc/extra.conf")
     modes = {path: stat.S_IMODE((tmp_path / path).stat().st_mode) for path in made}
     assert modes == {"logs": 0o755, "logs/verifier": 0o755, "etc": 0o755, "etc/extra.conf": 0o644}
+
+
+async def test_cpus_pin_the_instance_and_commands_without_cgroups(tmp_path, sif, fake_runtime):
+    """Without cgroup_limits, cpus pins both the Singularity instance and its exec commands, and
+    balances across separate providers on the same node."""
+    from hpc_sandbox.anchor import cpu_list
+
+    allowed = sorted(os.sched_getaffinity(0))
+    if len(allowed) < 5:
+        pytest.skip("needs 5 CPUs")
+    providers = [
+        make_provider(tmp_path, scratch_root=tmp_path / f"scratch-{index}") for index in range(2)
+    ]
+    sandboxes = []
+    try:
+        for provider in providers:
+            sandboxes.append(await provider.start(SandboxSpec(image=str(sif), cpus=1)))
+            sandboxes.append(await provider.start(SandboxSpec(image=str(sif), cpus=1.5)))
+        cpus = []
+        for sandbox in sandboxes:
+            owner = json.loads((sandbox.session_dir / "owner.json").read_text())
+            instance_cpus = os.sched_getaffinity(owner["instance_pid"])
+            result = await sandbox.exec("grep Cpus_allowed_list /proc/self/status")
+            assert result.exit_code == 0, result.stderr
+            exec_cpus = cpu_list(result.stdout.split()[-1])
+            assert exec_cpus == instance_cpus
+            cpus.append(instance_cpus)
+        assert [len(found) for found in cpus] == [1, 2, 1, 2]
+        if len(allowed) >= 6:
+            assert len(set().union(*cpus)) == 6, cpus  # no CPU twice
+        unpinned = await providers[0].start(SandboxSpec(image=str(sif), cpus=len(allowed)))
+        sandboxes.append(unpinned)
+        owner = json.loads((unpinned.session_dir / "owner.json").read_text())
+        assert os.sched_getaffinity(owner["instance_pid"]) == set(allowed)
+    finally:
+        for sandbox in sandboxes:
+            await sandbox.stop()
+
+
+async def test_cgroup_limits_leaves_cpu_affinity_unpinned(tmp_path, sif, fake_runtime):
+    allowed = os.sched_getaffinity(0)
+    if len(allowed) < 2:
+        pytest.skip("needs 2 CPUs")
+    provider = make_provider(tmp_path, cgroup_limits=True)
+    sandbox = await provider.start(SandboxSpec(image=str(sif), cpus=1))
+    try:
+        (start,) = fake_runtime.calls("instance", "start")
+        assert option_values(start, "--cpus") == ["1"]
+        owner = json.loads((sandbox.session_dir / "owner.json").read_text())
+        assert os.sched_getaffinity(owner["instance_pid"]) == allowed
+    finally:
+        await sandbox.stop()
+
+
+def test_the_launchers_pin_form_keeps_a_command_to_its_cpus():
+    import subprocess
+    import sys
+
+    from hpc_sandbox.anchor import cpu_list, pin_command
+
+    allowed = sorted(os.sched_getaffinity(0))
+    cpu = allowed[-1]
+    result = subprocess.run(
+        pin_command([cpu], ["sh", "-c", "grep Cpus_allowed_list /proc/self/status"]),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert cpu_list(result.stdout.split()[-1]) == {cpu}
+    assert pin_command(None, ["true"]) == ["true"]
+    assert pin_command([], ["true"]) == ["true"]
+    assert pin_command([cpu], ["true"])[0] == sys.executable
+
+
+def test_cpus_in_use_identifies_every_sandbox_and_service_process():
+    from hpc_sandbox.cpus import ANCHOR_SCRIPT, _process_sandbox_cpus
+
+    pid = os.getpid()
+    self_cpus = set(os.sched_getaffinity(pid))
+    anchor = str(ANCHOR_SCRIPT)
+    sid = "hpcsb-" + "a" * 32
+    assert _process_sandbox_cpus(
+        ["python", "-I", "-S", anchor, "pin", "0,2", "--", "singularity", "instance", "start", sid],
+        pid,
+    ) == (sid, {0, 2})
+    # Short-lived pinned exec / nsenter commands are not counted as separate sandboxes.
+    assert (
+        _process_sandbox_cpus(
+            [
+                "python",
+                "-I",
+                "-S",
+                anchor,
+                "pin",
+                "0,2",
+                "--",
+                "singularity",
+                "exec",
+                f"instance://{sid}",
+                "sh",
+            ],
+            pid,
+        )
+        is None
+    )
+    assert _process_sandbox_cpus(
+        ["python", "-I", "-S", anchor, "1", "host", "--cpus", "1,3", "--", "enroot", "start", sid],
+        pid,
+    ) == (sid, {1, 3})
+    assert _process_sandbox_cpus(
+        [
+            "python",
+            "-I",
+            "-S",
+            anchor,
+            "1",
+            "join",
+            "2",
+            "--cpus",
+            "4-5",
+            "--",
+            "singularity",
+            "exec",
+            "/r",
+            "/bin/sh",
+            "-c",
+            "script",
+            sid,
+            "app",
+        ],
+        pid,
+    ) == (sid, {4, 5})
+    assert _process_sandbox_cpus(
+        [
+            "python",
+            "-I",
+            "-S",
+            anchor,
+            "1",
+            "exec",
+            "--cpus",
+            "6",
+            "--",
+            "runsc",
+            "--rootless",
+            "run",
+            sid,
+        ],
+        pid,
+    ) == (sid, {6})
+    assert _process_sandbox_cpus(
+        [
+            "python",
+            "-I",
+            "-S",
+            anchor,
+            "1",
+            "gvisor-service",
+            "2",
+            "--cpus",
+            "7",
+            "--",
+            "runsc",
+            "--rootless",
+            "run",
+            sid,
+        ],
+        pid,
+    ) == (sid, {7})
+    assert _process_sandbox_cpus([f"Singularity instance: user [{sid}]"], pid) == (sid, self_cpus)
+    assert _process_sandbox_cpus([f"Apptainer instance: user [{sid}]"], pid) == (sid, self_cpus)
+    assert _process_sandbox_cpus(["runsc", "--rootless", "run", sid], pid) == (sid, self_cpus)

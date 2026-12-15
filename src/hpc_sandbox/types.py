@@ -32,9 +32,10 @@ class SandboxSpec:
     runtime can pull), which is pulled once into the image cache, or a local
     image file: ``.sif`` for Singularity/Apptainer and gVisor, ``.sqsh`` for
     enroot. An ``@sha256:<hex>`` suffix pins it: to a remote image's digest, or
-    to a local file's SHA-256. ``cpus`` is advisory unless the provider enables
-    cgroup limits, or keeps a gVisor sandbox to that many CPUs; ``memory_mb``
-    arms the memory watchdog. ``labels`` (a run, a task, ...) select sandboxes
+    to a local file's SHA-256. ``cpus`` passes ``--cpus`` when a Singularity
+    provider enables ``cgroup_limits``, and otherwise pins the sandbox (and its
+    commands) to ``ceil(cpus)`` CPUs via CPU affinity (``sched_setaffinity``);
+    ``memory_mb`` arms the memory watchdog. ``labels`` (a run, a task, ...) select sandboxes
     for janitors. ``file_owners`` is the path of a manifest of the owners that
     the image gives its files (``UID GID PATH`` lines), which extraction loses:
     a sandbox whose user namespace maps other users (Singularity's

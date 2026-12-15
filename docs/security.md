@@ -48,8 +48,8 @@ host client reads there no more than the pod's least trusted service.
   vulnerability, including one that unprivileged user namespaces expose, is a way out. A gVisor
   sandbox's code reaches the host's kernel only through gVisor
   ([gVisor sandboxes](#gvisor-sandboxes)). Apart from the `ulimits` of pod services, hpc-sandbox
-  does not limit the processes, CPU time, disk space or inodes a sandbox uses: `cpus` is advisory
-  unless Singularity's `cgroup_limits` applies it, or gVisor keeps the sandbox to that many CPUs,
+  does not limit the processes, CPU time, disk space or inodes a sandbox uses: without Singularity's
+  `cgroup_limits`, `cpus` sets CPU affinity (`sched_setaffinity`, which is not a hard cgroup quota),
   and a sandbox can fill the scratch filesystem.
 - **The network.** `network="host"` is the default: a sandbox then reaches whatever the node
   reaches, including the services that listen on the node's loopback interface (yours and other

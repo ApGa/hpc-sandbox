@@ -4,6 +4,18 @@ What each release of hpc-sandbox changes. Its version is below 1.0: a minor rele
 change the Python API or the command line, and a patch release (0.3.1) only fixes bugs. To stay on
 one minor release, require a range such as `hpc-sandbox>=0.7,<0.8`.
 
+## 0.7.2 (unreleased)
+
+### Fixed
+
+- **Honor `SandboxSpec.cpus` via CPU affinity (`sched_setaffinity`) when cgroups are not active.**
+  `SingularityProvider` (with `cgroup_limits=False`, including `rootfs_layout="fuse-overlay"`),
+  `EnrootProvider`, and Singularity/enroot pod services previously ignored `cpus`, leaving every
+  sandbox and command free to run across all host CPUs. They now share the node-wide least-used
+  CPU selection previously implemented only for gVisor (`cpus.lock` + `os.sched_setaffinity`),
+  pinning both container startup and `exec` / `nsenter` commands to `ceil(cpus)` CPUs so runaway
+  multithreaded workloads cannot starve co-located processes on the node.
+
 ## 0.7.1 (2026-11-30)
 
 ### Added

@@ -347,8 +347,9 @@ Apptainer, it also prints the site settings that matter here: `allow setuid`, `a
   identities, and never `instance stop --all`, which would stop other jobs' instances.
 - **Cgroups.** Most sites give users none, hence the
   [memory watchdog](architecture.md#the-memory-watchdog). Where Apptainer has rootless cgroups v2
-  (systemd user delegation), `cgroup_limits=True` turns `cpus` and `memory_mb` into real limits;
-  otherwise `cpus` is advisory. The setuid starter is not dumpable, so the watchdog charges its
+  (systemd user delegation), `cgroup_limits=True` turns `cpus` and `memory_mb` into real cgroup
+  limits; otherwise `cpus` pins the instance and its `exec` commands to `ceil(cpus)` least-used CPUs
+  via CPU affinity (`sched_setaffinity`). The setuid starter is not dumpable, so the watchdog charges its
   resident set size instead of its PSS.
 - **GPUs.** `gpu="nv"` passes NVIDIA GPUs (`--nv`), and `gpu="rocm"` AMD GPUs (`--rocm`). Where
   `singularity.conf` sets `use nvidia-container-cli = yes`, `--nv` with `--containall` exposes only
