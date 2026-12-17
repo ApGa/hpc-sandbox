@@ -84,6 +84,7 @@ import os
 import re
 import resource
 import select
+import shutil
 import signal
 import socket
 import stat
@@ -612,17 +613,32 @@ def _execute(command: list[str]) -> int:
     return 127
 
 
-def pin_command(cpus: Sequence[int] | None, argv: Sequence[str]) -> list[str]:
-    """Wrap ``argv`` with the launcher's ``pin`` form when ``cpus`` is non-empty."""
+def pin_command(
+    cpus: Sequence[int] | None,
+    argv: Sequence[str],
+    *,
+    prefer_taskset: bool = False,
+) -> list[str]:
+    """Wrap ``argv`` to run pinned to ``cpus`` when ``cpus`` is non-empty.
+
+    With ``prefer_taskset=True`` (used for per-command ``exec`` / ``nsenter`` calls where
+    ``cpus_in_use`` does not need to inspect the wrapper), use ``taskset -c`` when available to
+    avoid spawning a fresh Python interpreter on every command, falling back to ``anchor.py pin``.
+    """
     if not cpus:
         return list(argv)
+    cpu_spec = ",".join(map(str, cpus))
+    if prefer_taskset and argv and not argv[0].startswith("-"):
+        taskset = shutil.which("taskset")
+        if taskset is not None:
+            return [taskset, "-c", cpu_spec, *argv]
     return [
         sys.executable,
         "-I",
         "-S",
         str(Path(__file__)),
         "pin",
-        ",".join(map(str, cpus)),
+        cpu_spec,
         "--",
         *argv,
     ]

@@ -46,7 +46,12 @@ def _anchor_sandbox_cpus(arguments: list[str], pid: int) -> tuple[str, set[int]]
     if mode in ("exec", "gvisor-service", "host", "none"):
         sandbox_id = command[-1] if _SANDBOX_ID.fullmatch(command[-1]) else None
     elif mode == "join":
-        sandbox_id = next((arg for arg in command if _SANDBOX_ID.fullmatch(arg)), None)
+        # Non-idle Singularity pod services carry the sandbox ID inside their rootfs/bind paths
+        # (e.g. /scratch/.../hpcsb-<hex>/rootfs) rather than as a bare argument.
+        sandbox_id = next(
+            (match[0] for arg in command if (match := _SANDBOX_ID.search(arg))),
+            None,
+        )
     else:
         return None
     if sandbox_id is None:

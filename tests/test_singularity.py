@@ -636,6 +636,17 @@ def test_the_launchers_pin_form_keeps_a_command_to_its_cpus():
     assert pin_command(None, ["true"]) == ["true"]
     assert pin_command([], ["true"]) == ["true"]
     assert pin_command([cpu], ["true"])[0] == sys.executable
+    fast = subprocess.run(
+        pin_command(
+            [cpu], ["sh", "-c", "grep Cpus_allowed_list /proc/self/status"], prefer_taskset=True
+        ),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert fast.returncode == 0, fast.stderr
+    assert cpu_list(fast.stdout.split()[-1]) == {cpu}
 
 
 def test_cpus_in_use_identifies_every_sandbox_and_service_process():
@@ -693,6 +704,31 @@ def test_cpus_in_use_identifies_every_sandbox_and_service_process():
             "script",
             sid,
             "app",
+        ],
+        pid,
+    ) == (sid, {4, 5})
+    # Non-idle Singularity pod services pass a custom command with no bare ID token in argv;
+    # the sandbox ID lives in the rootfs/bind paths.
+    assert _process_sandbox_cpus(
+        [
+            "python",
+            "-I",
+            "-S",
+            anchor,
+            "1",
+            "join",
+            "2",
+            "--cpus",
+            "4-5",
+            "--",
+            "singularity",
+            "exec",
+            "--bind",
+            f"/scratch/{sid}/tmp:/tmp:rw",
+            f"/scratch/{sid}/rootfs",
+            "redis-server",
+            "--port",
+            "6379",
         ],
         pid,
     ) == (sid, {4, 5})

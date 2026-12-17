@@ -651,6 +651,7 @@ class SingularitySandbox(SessionSandbox):
                     extra_env=self._start_environment(),
                     container=True,
                     cpus=self._cpus,
+                    prefer_taskset=False,
                     on_start=lambda _pid: started.set(),
                 )
             )

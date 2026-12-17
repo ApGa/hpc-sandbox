@@ -94,6 +94,7 @@ class ContainerRuntime:
         extra_env: Mapping[str, str] | None = None,
         container: bool = False,
         cpus: Sequence[int] | None = None,
+        prefer_taskset: bool = True,
     ) -> ProcessResult:
         """Run the runtime with ``args``; ``container`` for commands that enter a container,
         which then gets none of the variables the runtime passes despite ``--cleanenv``."""
@@ -109,6 +110,7 @@ class ContainerRuntime:
                 output_limit=output_limit,
                 on_start=on_start,
                 cpus=cpus,
+                prefer_taskset=prefer_taskset,
             )
         except OSError as error:
             raise SandboxError(f"could not run {self.path}: {error}") from error
