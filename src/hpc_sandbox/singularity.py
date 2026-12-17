@@ -78,6 +78,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal
 
 from . import procfs
+from .cpus import CPU_LOCK, choose_cpus
 from .images import ImageStore, ResolvedImage, SifImages
 from .locks import locked
 from .overlay import (
@@ -437,6 +438,7 @@ class SingularitySandbox(SessionSandbox):
         self._instance_start_time: str | None = None
         self._instance_may_exist = False
         self._resolv_conf = False
+        self._cpus: list[int] | None = None
 
     def _identity(self) -> dict[str, Any]:
         assert self._session is not None
@@ -628,20 +630,59 @@ class SingularitySandbox(SessionSandbox):
             return {"NVIDIA_VISIBLE_DEVICES": "all"}
         return {}
 
-    async def _start_container(self) -> None:
-        assert self._session is not None
-        session, provider = self._session, self._provider
-        pid_file = session.path / PID_FILE
-        async with locked(session.path / CONTROL_LOCK):
-            # Cancellation can arrive after the runtime created the instance but
-            # before its result reaches us, so cleanup must assume it exists.
-            self._instance_may_exist = True
-            result = await self._runtime.run(
+    async def _run_instance_start(self) -> ProcessResult:
+        provider = self._provider
+        if self.spec.cpus is None or provider.cgroup_limits:
+            return await self._runtime.run(
                 *self._start_args(),
                 timeout_s=provider.start_timeout_s,
                 extra_env=self._start_environment(),
                 container=True,
             )
+        started = asyncio.Event()
+        # Hold CPU_LOCK only until the pinned start process is visible in /proc so
+        # concurrent starts do not serialize behind instance startup.
+        async with locked(provider.scratch_root / CPU_LOCK):
+            self._cpus = await asyncio.to_thread(choose_cpus, self.spec.cpus)
+            run_task = asyncio.create_task(
+                self._runtime.run(
+                    *self._start_args(),
+                    timeout_s=provider.start_timeout_s,
+                    extra_env=self._start_environment(),
+                    container=True,
+                    cpus=self._cpus,
+                    prefer_taskset=False,
+                    on_start=lambda _pid: started.set(),
+                )
+            )
+            waiter = asyncio.create_task(started.wait())
+            try:
+                await asyncio.wait({run_task, waiter}, return_when=asyncio.FIRST_COMPLETED)
+            except BaseException:
+                waiter.cancel()
+                run_task.cancel()
+                await asyncio.gather(run_task, waiter, return_exceptions=True)
+                raise
+            finally:
+                waiter.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await waiter
+        try:
+            return await run_task
+        except BaseException:
+            run_task.cancel()
+            await asyncio.gather(run_task, return_exceptions=True)
+            raise
+
+    async def _start_container(self) -> None:
+        assert self._session is not None
+        session = self._session
+        pid_file = session.path / PID_FILE
+        async with locked(session.path / CONTROL_LOCK):
+            # Cancellation can arrive after the runtime created the instance but
+            # before its result reaches us, so cleanup must assume it exists.
+            self._instance_may_exist = True
+            result = await self._run_instance_start()
             if result.returncode != 0 or result.timed_out:
                 raise SandboxStartError(f"instance start failed: {result.detail()}")
             pid = await poll(lambda: read_pid_file(pid_file), _PID_WAIT_S)
@@ -682,6 +723,7 @@ class SingularitySandbox(SessionSandbox):
             output_limit=self._output_limit,
             on_start=on_start,
             container=True,
+            cpus=self._cpus,
         )
 
     def _container_alive(self) -> bool:

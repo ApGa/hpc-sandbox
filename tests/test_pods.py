@@ -1864,3 +1864,29 @@ async def test_subids_services_get_the_file_owners_of_their_image(runtime, tmp_p
     await pod.stop()
     assert await provider.wait_for_deletions(30) and not path.exists()
     assert list((provider.pod_root / ".trash").iterdir()) == []
+
+
+async def test_cpus_pin_pod_services_and_their_commands(runtime):
+    """cpus pins a pod service's container and exec commands, spreading CPUs across services."""
+    from hpc_sandbox.anchor import cpu_list
+
+    allowed = sorted(os.sched_getaffinity(0))
+    if len(allowed) < 3:
+        pytest.skip("needs 3 CPUs")
+    provider, image = runtime
+    pod = await provider.start_pod(PodSpec())
+    try:
+        first = await pod.start_service(ServiceSpec("one", SandboxSpec(image=image, cpus=1)))
+        second = await pod.start_service(ServiceSpec("two", SandboxSpec(image=image, cpus=1.5)))
+        cpus = []
+        for service in (first, second):
+            owner = json.loads((service.session_dir / "owner.json").read_text())
+            service_cpus = os.sched_getaffinity(owner["container_pid"])
+            result = await service.exec("grep Cpus_allowed_list /proc/self/status")
+            assert result.exit_code == 0, result.stderr
+            assert cpu_list(result.stdout.split()[-1]) == service_cpus
+            cpus.append(service_cpus)
+        assert [len(found) for found in cpus] == [1, 2]
+        assert len(set().union(*cpus)) == 3, cpus  # no CPU twice
+    finally:
+        await pod.stop()

@@ -287,7 +287,7 @@ it: a `SingularityService`, an `EnrootService` or, with `runtime="gvisor"`, a `G
 | Field | Default | Meaning |
 |---|---|---|
 | `name` | required | The service's name and hostname, which every service of the pod resolves to 127.0.0.1: a letter or digit, then up to 62 letters, digits, `_`, `.` or `-`. |
-| `sandbox` | required | A `SandboxSpec`: the image, `workdir`, `env`, `mounts` and `memory_mb`, and with `run_as="subids"` its `file_owners` ([Image file owners](#image-file-owners)). Its `network` is ignored: services share the pod's. `cpus` is advisory, except in a gVisor service ([Its limits](#its-limits)). |
+| `sandbox` | required | A `SandboxSpec`: the image, `workdir`, `env`, `mounts`, `cpus` and `memory_mb`, and with `run_as="subids"` its `file_owners` ([Image file owners](#image-file-owners)). Its `network` is ignored: services share the pod's. `cpus` pins the service and its `exec` commands to `ceil(cpus)` least-used CPUs via CPU affinity (`sched_setaffinity`). |
 | `command` | `None` | The service's command, a full argv list. Without one, the service stays up, idle, for `exec`, like a sandbox. |
 | `healthcheck` | `None` | A `HealthCheck` ([Health checks](#health-checks)). |
 | `shm_mb` | `None` | The size of the service's `/dev/shm`, in MiB; 64 when `None`, as with Docker. |
@@ -753,8 +753,7 @@ own network stack would have all of these, but its loopback would then be gVisor
   `SandboxLostError` ([Limits](gvisor.md#limits)). For a judge, that memory includes every program
   it runs, its `/dev/shm` and gVisor's own, so size the limit for the judge's parallel runs.
 - **`cpus`** keeps the service to that many CPUs, which it sees as its own, chosen among those your
-  gVisor sandboxes and services on the node use least: unlike for the other services, it is not
-  advisory.
+  sandboxes and services on the node use least.
 - **`ulimits`** are the resource limits of the command and of every command entered with `exec`;
   `nproc` and `locks` are accepted but not applied, as for the other services.
 - **`guest_cgroups`** (`"v1"` or `"v2"`, by default the `GvisorProvider`'s) mounts gVisor's own

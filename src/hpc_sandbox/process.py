@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from . import procfs
+from .anchor import pin_command
 
 DEFAULT_OUTPUT_LIMIT = 16 * 1024 * 1024
 TIMEOUT_EXIT_CODE = 124
@@ -109,9 +110,11 @@ async def run_process(
     output_limit: int = DEFAULT_OUTPUT_LIMIT,
     on_start: Callable[[int], None] | None = None,
     umask: int = -1,
+    cpus: Sequence[int] | None = None,
+    prefer_taskset: bool = True,
 ) -> ProcessResult:
     """Run ``argv`` in its own session, bounding its run time and captured output; with ``umask``
-    (not -1), with that umask.
+    (not -1), with that umask; with ``cpus``, pinned to those CPUs.
 
     On timeout the process tree is killed and the result has ``timed_out`` set
     and exit status 124. On cancellation the tree is killed before
@@ -119,7 +122,7 @@ async def run_process(
     even if a background process it started still holds an output pipe open.
     """
     proc = await _create(
-        argv,
+        pin_command(cpus, argv, prefer_taskset=prefer_taskset),
         stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,

@@ -1392,3 +1392,38 @@ async def test_memory_watchdog_kills_a_runaway_pool_and_spares_the_harness(
     assert kill.tmpfs_bytes is not None and kill.tmpfs_bytes >= 30_000_000  # /dev/shm/blob
     assert f"tmpfs files hold {kill.tmpfs_bytes} bytes" in result.stderr
     await sandbox.stop()
+
+
+async def test_cpus_pin_the_container_and_commands(tmp_path, sqsh, fake_enroot):
+    """cpus pins the enroot container's launcher, init and exec commands, and balances across
+    separate providers on the same node."""
+    from hpc_sandbox.anchor import cpu_list
+
+    allowed = sorted(os.sched_getaffinity(0))
+    if len(allowed) < 5:
+        pytest.skip("needs 5 CPUs")
+    providers = [
+        make_enroot_provider(tmp_path, scratch_root=tmp_path / f"scratch-{index}")
+        for index in range(2)
+    ]
+    sandboxes = []
+    try:
+        for provider in providers:
+            sandboxes.append(await provider.start(SandboxSpec(image=str(sqsh), cpus=1)))
+            sandboxes.append(await provider.start(SandboxSpec(image=str(sqsh), cpus=1.5)))
+        cpus = []
+        for sandbox in sandboxes:
+            owner = json.loads((sandbox.session_dir / "owner.json").read_text())
+            anchor_cpus = os.sched_getaffinity(owner["anchor_pid"])
+            init_cpus = os.sched_getaffinity(owner["init_pid"])
+            assert anchor_cpus == init_cpus
+            result = await sandbox.exec("grep Cpus_allowed_list /proc/self/status")
+            assert result.exit_code == 0, result.stderr
+            assert cpu_list(result.stdout.split()[-1]) == init_cpus
+            cpus.append(init_cpus)
+        assert [len(found) for found in cpus] == [1, 2, 1, 2]
+        if len(allowed) >= 6:
+            assert len(set().union(*cpus)) == 6, cpus  # no CPU twice
+    finally:
+        for sandbox in sandboxes:
+            await sandbox.stop()

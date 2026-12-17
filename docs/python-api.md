@@ -91,7 +91,7 @@ sandbox has a session directory of its own.
 | `env` | `{}` | Variables every command gets; see [Environment](#environment). |
 | `mounts` | `[]` | Host paths bound into the sandbox, as `Mount` objects; see [Mounts](#mounts). |
 | `network` | `"host"` | `"host"` shares the host's network. `"none"` gives the sandbox only a loopback interface, and needs the `network_none` capability. |
-| `cpus` | `None` | Advisory, unless a `SingularityProvider` with `cgroup_limits=True` passes it as `--cpus`, or a `GvisorProvider` keeps the sandbox to that many CPUs, rounded up ([gVisor](gvisor.md#limits)). |
+| `cpus` | `None` | Passed as `--cpus` by `SingularityProvider(cgroup_limits=True)`; otherwise pins the sandbox (and its `exec` commands) to `ceil(cpus)` least-used CPUs via CPU affinity (`sched_setaffinity`). |
 | `memory_mb` | `None` | Arms the memory watchdog; see [Memory limits](#memory-limits). A `GvisorProvider`'s stops the whole sandbox. |
 | `labels` | `{}` | String pairs recorded with the sandbox. `reap()` and `hpc-sandbox janitor --label` select sandboxes by them. |
 | `file_owners` | `None` | The path of a manifest of the users and groups that the image gives its files, which a sandbox whose user namespace maps other users applies before any command runs in it; see [File owners](#file-owners). |

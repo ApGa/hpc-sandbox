@@ -13,7 +13,8 @@ from collections.abc import Container, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-_INSTANCE_TITLES = ("Singularity instance:", "Apptainer instance:")
+INSTANCE_TITLES = ("Singularity instance:", "Apptainer instance:")
+_INSTANCE_TITLES = INSTANCE_TITLES
 _PF_EXITING = 0x4  # in /proc/<pid>/stat's flags: the process is exiting
 
 
